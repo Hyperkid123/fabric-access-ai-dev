@@ -162,14 +162,28 @@ Links in the context point to the fetched commits.
 
 ## Deployment
 
-Set the planner parameters on the existing
-`fabric-access-ai-coordinator-deploy.yml` target in app-interface. The target
-continues to use the coordinator profile at `instance/rbac-project-coordinator`.
+The dispatcher reads the planner settings from the coordinator profile at
+`instance/rbac-project-coordinator`. The profile uses
+`https://gitlab.cee.redhat.com/project-kessel/ddr-context/` by default. The
+private runner routes corporate GitLab fetches through the authenticated
+services gateway. For the legacy coordinator deployment, set the planner
+parameters on `fabric-access-ai-coordinator-deploy.yml` in app-interface.
 
 | Parameter | Value |
 |---|---|
 | `BOT_PLANNER_DOCS_BASE_URL` | HTTPS repository or directory used to resolve relative Git paths |
 | `BOT_PLANNER_DOCS_GLOB` | Default directory filter, `*.md` |
+| `BOT_PLANNER_DOCS_ALLOWED_REPOSITORIES` | Comma separated HTTPS repositories approved for full document URL declarations. The base repository and supported HTTPS upstreams in the review catalog are also allowed. |
+
+The Jira principal behind the services gateway supplies the bot account ID
+through Jira `/myself`. A legacy coordinator must set
+`BOT_COORDINATOR_JIRA_BOT_ID` to its Jira account ID. Set
+`BOT_COORDINATOR_JIRA_APPROVER_IDS` in the dispatcher environment or legacy
+coordinator deployment before sending write commands. Use comma separated
+Jira account IDs for the humans allowed to approve plans, create selected
+tickets, or complete a project. The approval check requires a matching account
+ID on the live Jira comment. For an older active plan, submit a fresh approval
+to record its verified snapshot before automatic handoff resumes.
 
 If no repo labels and no project documentation can be loaded, the planner
 posts a context-gap comment and does not draft a technical plan. Add project

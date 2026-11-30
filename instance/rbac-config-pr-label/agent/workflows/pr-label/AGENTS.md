@@ -136,14 +136,16 @@ in order:
   Jira issue if a human comment asks for one (see **Additional Jira
   requests**).
 - **Unsigned commits**: rebase to re-sign, then push.
-- **PR merged**: do NOT `/wrap-up` (it deletes branches and drives Jira
-  sprint transitions). Instead: resolve `jira_key` from task metadata or the
-  merged PR title (create the Jira Task first if neither exists, leaving it
-  unassigned); fetch transitions with
-  `jira_get_transitions` and move the issue to **Release Pending** with
-  `jira_transition_issue` (skip only if already in the appropriate final
-  state); add a `jira_add_comment` with the merged PR URL and summary;
-  `task_update` status `archived`, retaining `metadata.jira_key`, the merge
+- **PR merged**: resolve `jira_key` from task metadata or the merged PR title.
+  Create the unassigned Jira Task with the exact PR URL if neither has a key.
+  Run `python3 <pr-label-workflow-dir>/reconcile_merged_pr.py --repo <owner/repo>
+  --pr <number> --jira-key <key>`. The helper verifies the merge, the allowed
+  Jira project, and the PR URL on the issue before transitioning it to
+  **Release Pending**. If verification fails, report the blocker and keep the
+  task retryable. The issue owner can confirm the association by adding its PR
+  URL to the Jira description. Save the verified key in task metadata.
+  After successful reconciliation, add a Jira comment with the merged PR URL
+  and summary, then use `task_update` status `archived`, retaining `metadata.jira_key`, the merge
   summary, and `metadata.last_step="archived"`;
   optionally remove the label with
   `gh pr edit <n> --repo <owner>/<repo> --remove-label "$BOT_PR_LABEL"`;

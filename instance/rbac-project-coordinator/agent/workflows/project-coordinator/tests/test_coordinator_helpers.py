@@ -51,23 +51,25 @@ def blocked_by(key: str) -> dict:
     return {"type": {"name": "Blocks", "inward": "is blocked by", "outward": "blocks"}, "inwardIssue": {"key": key}}
 
 
-def add_planner_comment(control: dict, children: list[dict], assignments: dict, comment_id="499") -> str:
-    snapshot_hash = coordinator.ticket_plan_digest(coordinator.planner_ticket_snapshot(children, TEAM_FIELD))
+def add_planner_comment(control: dict, children: list[dict], assignments: dict, comment_id="499", *, diff=None, tickets=None) -> str:
+    snapshot = coordinator.planner_ticket_snapshot(children, TEAM_FIELD)
+    snapshot_hash = coordinator.ticket_plan_digest(snapshot)
     body = (
         f"{coordinator.PLANNER_HEADING} for RHCLOUD-100\n\n"
         "```planner-coordination\n"
-        + json.dumps({"input_snapshot_hash": snapshot_hash, "ticket_assignments": assignments})
+        + json.dumps({"input_snapshot_hash": snapshot_hash, "input_ticket_snapshot": snapshot,
+                      "ticket_assignments": assignments, "diff": diff or [], "tickets": tickets or []})
         + f"\n```\n\n{coordinator.PLANNER_RECEIPT} 498"
     )
-    control["fields"]["comment"]["comments"].append({"id": comment_id, "body": body})
+    control["fields"]["comment"]["comments"].append({"id": comment_id, "body": body, "author": {"account_id": "jira-bot"}})
     return snapshot_hash
 
 
 def test_parallel_first_tickets_and_release_pending_unblock_next_phase():
     control = issue("RHCLOUD-101", labels=["dev-bot-coordinator", "repo:rbac-config"])
-    first = issue("RHCLOUD-102", labels=["phase:01"], links=[relates("RHCLOUD-101")])
-    parallel = issue("RHCLOUD-103", labels=["phase:01"], links=[relates("RHCLOUD-101")])
-    later = issue("RHCLOUD-104", labels=["phase:02"], links=[blocked_by("RHCLOUD-102"), blocked_by("RHCLOUD-103")])
+    first = issue("RHCLOUD-102", labels=["phase:01", "dev-bot-agent-ready"], links=[relates("RHCLOUD-101")])
+    parallel = issue("RHCLOUD-103", labels=["phase:01", "dev-bot-agent-ready"], links=[relates("RHCLOUD-101")])
+    later = issue("RHCLOUD-104", labels=["phase:02", "dev-bot-agent-ready"], links=[blocked_by("RHCLOUD-102"), blocked_by("RHCLOUD-103")])
 
     result = coordinator.evaluate(control, [first, parallel, later], {"rbac-config"}, CONFIG[2])
     assert result["gaps"] == []
@@ -92,7 +94,7 @@ def test_control_phase_stops_handoff_without_a_relation_link():
 
 def test_unphased_child_is_a_plan_gap_without_relation_links():
     control = issue("RHCLOUD-101", labels=["dev-bot-coordinator", "repo:rbac-config"])
-    first = issue("RHCLOUD-102", labels=["phase:01"], links=[relates("RHCLOUD-101")])
+    first = issue("RHCLOUD-102", labels=["phase:01", "dev-bot-agent-ready"], links=[relates("RHCLOUD-101")])
     unphased = issue("RHCLOUD-103")
     later_root = issue("RHCLOUD-104", labels=["phase:02"])
     result = coordinator.evaluate(control, [first, unphased, later_root], {"rbac-config"}, CONFIG[2])
@@ -139,13 +141,15 @@ def jira_store(monkeypatch):
         "RHCLOUD-101",
         labels=["dev-bot-coordinator", "repo:rbac-config", "dev-bot-coordinator:active"],
     )
-    first = issue("RHCLOUD-102", labels=["phase:01"], links=[relates("RHCLOUD-101")])
+    first = issue("RHCLOUD-102", labels=["phase:01", "dev-bot-agent-ready"], links=[relates("RHCLOUD-101")])
     parent = issue("RHCLOUD-100", parent=None, summary="Parent")
     parent["fields"]["issuetype"] = {"name": "Epic"}
-    control["fields"]["comment"] = {"comments": [{"id": "500", "body": "COORDINATOR: /coord create P-1"}]}
+    control["fields"]["comment"] = {"comments": [{"id": "500", "author": {"account_id": "reviewer"}, "body": "COORDINATOR: /coord create P-1"}]}
     add_planner_comment(control, [first], {
         "RHCLOUD-102": {"phase": "phase:01", "repository": "rbac-config"},
     })
+    monkeypatch.setenv("BOT_COORDINATOR_JIRA_BOT_ID", "jira-bot")
+    monkeypatch.setenv("BOT_COORDINATOR_JIRA_APPROVER_IDS", "reviewer")
     store = {item["key"]: item for item in (control, first, parent)}
     writes = []
 
@@ -158,8 +162,12 @@ def jira_store(monkeypatch):
     def jira_call(name, args):
         writes.append((name, args))
         if name == "jira_update_issue":
-            store[args["issue_key"]]["fields"]["labels"] = json.loads(args["fields"])["labels"]
+            store[args["issue_key"]]["fields"].update(json.loads(args["fields"]))
             return {"success": True}
+        if name == "jira_add_comment":
+            entries = store[args["issue_key"]]["fields"].setdefault("comment", {"comments": []})["comments"]
+            entries.append({"id": str(1000 + len(entries)), "body": args["comment"], "author": {"account_id": "jira-bot"}})
+            return {"id": entries[-1]["id"]}
         if name == "jira_create_issue_link":
             inward = args["inward_issue_key"]
             outward = args["outward_issue_key"]
@@ -179,9 +187,24 @@ def jira_store(monkeypatch):
     return store, writes
 
 
+def approved_handoff(store):
+    control, ticket = store["RHCLOUD-101"], store["RHCLOUD-102"]
+    plan = coordinator.current_planner_plan(control, [ticket], TEAM_FIELD, {"rbac-config"})
+    snapshot = coordinator.ticket_plan_digest(coordinator.ticket_plan_snapshot([ticket], TEAM_FIELD, CONFIG[2]))
+    for marker in (
+        coordinator.plan_application_marker(plan["comment_id"], plan["plan_digest"]),
+        f"Coordinator plan applied: {plan['plan_digest']} {snapshot}",
+    ):
+        control["fields"]["comment"]["comments"].append({"body": marker, "author": {"account_id": "jira-bot"}})
+    return {
+        "control_key": "RHCLOUD-101", "ticket_key": "RHCLOUD-102", "repos": ["rbac-config"],
+        "approved_plan_snapshot_hash": snapshot,
+    }
+
+
 def test_handoff_rechecks_team(jira_store):
     store, writes = jira_store
-    result = actions.handoff({"control_key": "RHCLOUD-101", "ticket_key": "RHCLOUD-102", "repos": ["rbac-config"]}, CONFIG)
+    result = actions.handoff(approved_handoff(store), CONFIG)
     assert result["ticket_key"] == "RHCLOUD-102"
     assert CONFIG[2] in store["RHCLOUD-102"]["fields"]["labels"]
     assert "repo:rbac-config" in store["RHCLOUD-102"]["fields"]["labels"]
@@ -198,9 +221,9 @@ def test_handoff_rechecks_team(jira_store):
 def test_handoff_recognizes_unassigned_placeholder_without_sprint(jira_store):
     store, writes = jira_store
     child = store["RHCLOUD-102"]
-    request = {"control_key": "RHCLOUD-101", "ticket_key": "RHCLOUD-102", "repos": ["rbac-config"]}
+    request = approved_handoff(store)
     child["fields"]["assignee"] = {"name": "someone"}
-    with pytest.raises(ValueError, match="not unassigned"):
+    with pytest.raises(ValueError, match="current PLANNER plan"):
         actions.handoff(request, CONFIG)
     child["fields"]["assignee"] = {"displayName": "Unassigned"}
     child["fields"]["customfield_10020"] = None
@@ -235,15 +258,15 @@ def test_approved_setup_labels_and_starts_implementation_without_issue_links(jir
     }
     control["fields"]["comment"]["comments"] = [
         {
-            "id": "700",
+            "id": "700", "author": {"account_id": "jira-bot"},
             "body": "COORDINATOR: Coordinator update - Initial plan #1\n\nReview this setup.\n\n```coordinator-setup\n"
             + json.dumps(proposal)
             + "\n```",
         },
-        {"id": "701", "body": "COORDINATOR: I approve this proposal after review."},
+        {"id": "701", "author": {"account_id": "reviewer"}, "body": "COORDINATOR: I approve this proposal after review."},
     ]
     control["fields"]["comment"]["comments"].insert(0, {
-        "id": "699",
+        "id": "699", "author": {"account_id": "jira-bot"},
         "body": (
             f"{coordinator.PLANNER_HEADING} for RHCLOUD-100\n\n"
             "```planner-coordination\n"
@@ -275,8 +298,8 @@ def test_approved_setup_labels_and_starts_implementation_without_issue_links(jir
     assert "root_links_added" not in result
     assert "repo:insights-rbac" in control["fields"]["labels"]
     assert "dev-bot-coordinator:active" in control["fields"]["labels"]
-    assert set(child["fields"]["labels"]) == {"phase:01", "repo:insights-rbac", CONFIG[2]}
-    assert later["fields"]["labels"] == ["phase:02"]
+    assert set(child["fields"]["labels"]) == {"phase:01", "repo:insights-rbac", "dev-bot-agent-ready", CONFIG[2]}
+    assert set(later["fields"]["labels"]) == {"phase:02", "repo:insights-rbac", "dev-bot-agent-ready"}
     assert not any(name == "jira_create_issue_link" for name, _ in writes)
 
 
@@ -288,13 +311,54 @@ def test_setup_approval_requires_latest_user_feedback_to_be_in_proposal(jira_sto
         "phase_assignments": {"phase:01": ["RHCLOUD-102"]},
     }
     control["fields"]["comment"]["comments"] = [
-        {"id": "710", "body": "COORDINATOR: Coordinator update - Initial plan #1\n```coordinator-setup\n" + json.dumps(proposal) + "\n```"},
-        {"id": "711", "body": "COORDINATOR: Please use insights-rbac instead."},
-        {"id": "712", "body": "COORDINATOR: Approved"},
+        {"id": "710", "author": {"account_id": "jira-bot"}, "body": "COORDINATOR: Coordinator update - Initial plan #1\n```coordinator-setup\n" + json.dumps(proposal) + "\n```"},
+        {"id": "711", "author": {"account_id": "reviewer"}, "body": "COORDINATOR: Please use insights-rbac instead."},
+        {"id": "712", "author": {"account_id": "reviewer"}, "body": "COORDINATOR: Approved"},
     ]
     with pytest.raises(ValueError, match="stale"):
-        actions.approve_setup({"control_key": "RHCLOUD-101", "request_comment_id": "712"}, CONFIG)
+        actions.setup_proposal(control, "712")
     assert writes == []
+
+
+def test_approval_applies_refinement_from_original_snapshot_and_resumes(jira_store, monkeypatch):
+    store, writes = jira_store
+    control, ticket = store["RHCLOUD-101"], store["RHCLOUD-102"]
+    control["fields"]["labels"] = [CONFIG[0], "dev-bot-coordinator:needs-plan"]
+    control["fields"]["comment"]["comments"] = []
+    ticket_key = ticket["key"]
+    planned = {
+        "id": ticket_key, "action": "refine", "summary": "Refined summary",
+        "description": "Refined description", "definition_of_done": ["Routing succeeds"],
+        "verification": ["Check the routing result"],
+    }
+    add_planner_comment(control, [ticket], {
+        ticket_key: {"phase": "phase:01", "repository": "rbac-config", "lane": "agent"},
+    }, diff=[{"id": "D1", "ticket_id": ticket_key, "operation": "refine"}], tickets=[planned])
+    approval = {"id": "500", "author": {"account_id": "unlisted"}, "body": "COORDINATOR: approve all"}
+    control["fields"]["comment"]["comments"].append(approval)
+    request = {"control_key": control["key"], "request_comment_id": "500"}
+    with pytest.raises(ValueError, match="not authorized"):
+        actions.approve_setup(request, CONFIG)
+    assert not writes
+
+    approval["author"]["account_id"] = "reviewer"
+    set_labels = actions.set_labels
+    with monkeypatch.context() as patch:
+        def unavailable(*_):
+            raise RuntimeError("Simulated label update failure")
+
+        patch.setattr(actions, "set_labels", unavailable)
+        with pytest.raises(RuntimeError, match="label update failure"):
+            actions.approve_setup(request, CONFIG)
+    assert actions.set_labels is set_labels
+    assert ticket["fields"]["description"] == planned["description"]
+
+    result = actions.approve_setup(request, CONFIG)
+    assert ticket["fields"]["summary"] == planned["summary"]
+    assert ticket["fields"]["description"] == planned["description"]
+    assert result["handed_off"] == [ticket_key]
+    assert any("Coordinator plan applied:" in comment["body"] for comment in coordinator.comments(control))
+    assert sum("Coordinator plan application:" in comment["body"] for comment in coordinator.comments(control)) == 1
 
 
 def test_review_label_is_added_to_matching_open_prs_only(jira_store, monkeypatch):
@@ -343,8 +407,8 @@ def test_normal_ticket_creation_requires_explicit_named_proposal(jira_store):
     store, writes = jira_store
     control = store["RHCLOUD-101"]
     control["fields"]["comment"]["comments"] = [
-        {"id": "501", "body": "COORDINATOR: Coordinator update - Status update #1\n\nProposal P-1: add a routing test"},
-        {"id": "502", "body": "COORDINATOR: Please do not create P-1 yet"},
+        {"id": "501", "author": {"account_id": "jira-bot"}, "body": "COORDINATOR: Coordinator update - Status update #1\n\nProposal P-1: add a routing test"},
+        {"id": "502", "author": {"account_id": "reviewer"}, "body": "COORDINATOR: Please do not create P-1 yet"},
     ]
     request = {
         "control_key": "RHCLOUD-101", "request_comment_id": "502", "proposal_id": "P-1",
@@ -357,7 +421,7 @@ def test_normal_ticket_creation_requires_explicit_named_proposal(jira_store):
     control["fields"]["comment"]["comments"][-1]["body"] = "COORDINATOR: /coord create P-1"
     created = actions.create_ticket(request, CONFIG)
     assert created["ticket_key"] == "RHCLOUD-105"
-    assert store["RHCLOUD-105"]["fields"]["labels"] == ["phase:01"]
+    assert set(store["RHCLOUD-105"]["fields"]["labels"]) == {"phase:01", "dev-bot-agent-ready", "plan-ticket:P-1"}
 
 
 def test_truncated_control_comments_fail_closed():
@@ -492,8 +556,5 @@ def test_main_reports_sandbox_missing_fabric_settings(monkeypatch):
     monkeypatch.setenv("BOT_TEAM_FIELD_ID", TEAM_FIELD)
     monkeypatch.delenv("FABRIC_JIRA_PROJECT", raising=False)
     monkeypatch.delenv("FABRIC_TEAM_FIELD_ID", raising=False)
-    results: list[tuple[str, str]] = []
-    monkeypatch.setattr(coordinator, "output_result", lambda kind, message: results.append((kind, message)))
-    coordinator.main()
-    assert results and results[0][0] == "error"
-    assert "FABRIC_" in results[0][1]
+    with pytest.raises(ValueError, match="FABRIC_TEAM_FIELD_ID"):
+        actions.dispatch({"action": "set-state"})

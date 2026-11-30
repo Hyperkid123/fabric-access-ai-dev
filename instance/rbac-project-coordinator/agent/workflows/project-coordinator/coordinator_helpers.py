@@ -7,7 +7,9 @@ import json
 import os
 import re
 from collections import defaultdict
+from functools import lru_cache
 from pathlib import Path
+from urllib.parse import urlsplit, urlunsplit
 
 from jira_mcp import jira_call
 
@@ -48,6 +50,62 @@ HUMAN_READY_LABEL = "dev-bot-human-ready"
 NEEDS_INFO_LABEL = "dev-bot-needs-info"
 PAGE_SIZE = 50
 PLAN_TICKET_LABEL_PREFIX = "plan-ticket:"
+ACCOUNT_ID_RE = re.compile(r"[A-Za-z0-9:_-]{1,128}")
+PLAN_APPLICATION_PREFIX = "Coordinator plan application:"
+
+
+def jira_author_id(comment: dict) -> str:
+    author = comment.get("author")
+    account = (author.get("accountId") or author.get("account_id")) if isinstance(author, dict) else None
+    return account if isinstance(account, str) and ACCOUNT_ID_RE.fullmatch(account) else ""
+
+
+@lru_cache(maxsize=1)
+def sandbox_jira_bot_id(endpoint: str) -> str:
+    from bot.sandbox_transport import mcp_headers, no_redirect_client
+
+    route = urlsplit(endpoint)
+    headers = mcp_headers("jira", endpoint)
+    if route.scheme != "https" or route.path != "/jira/mcp" or not headers:
+        raise RuntimeError("Coordinator Jira identity requires the authenticated services gateway")
+    target = urlunsplit((route.scheme, route.netloc, "/jira/rest/api/2/myself", "", ""))
+    try:
+        with no_redirect_client(headers=headers, timeout=15) as client:
+            response = client.get(target)
+            response.raise_for_status()
+            account = jira_author_id({"author": response.json()})
+    except Exception:
+        raise RuntimeError("Could not verify the coordinator Jira account") from None
+    if not account:
+        raise RuntimeError("The services gateway returned no Jira account ID")
+    return account
+
+
+def coordinator_bot_id() -> str:
+    if os.getenv("REHOR_INPUT_SOURCE") == "sandbox":
+        return sandbox_jira_bot_id(os.getenv("JIRA_MCP_URL", "").rstrip("/"))
+    configured = os.getenv("BOT_COORDINATOR_JIRA_BOT_ID", "").strip()
+    if configured:
+        if not ACCOUNT_ID_RE.fullmatch(configured):
+            raise ValueError("Invalid BOT_COORDINATOR_JIRA_BOT_ID")
+        return configured
+    return ""
+
+
+def is_bot_authored(comment: dict) -> bool:
+    author = jira_author_id(comment)
+    return bool(author and author == coordinator_bot_id())
+
+
+def is_authorized_approver(comment: dict) -> bool:
+    allowed = {
+        account.strip() for account in os.getenv("BOT_COORDINATOR_JIRA_APPROVER_IDS", "").split(",")
+        if account.strip()
+    }
+    if any(not ACCOUNT_ID_RE.fullmatch(account) for account in allowed):
+        raise ValueError("Invalid Jira account ID in BOT_COORDINATOR_JIRA_APPROVER_IDS")
+    author = jira_author_id(comment)
+    return bool(author and author in allowed and not is_bot_authored(comment))
 
 
 def load_project_repos() -> dict:
@@ -262,6 +320,8 @@ def comment_body(comment: dict) -> str:
 
 def is_own_comment(comment: dict) -> bool:
     """Recognize coordinator comments after Jira normalizes Markdown to ADF."""
+    if not is_bot_authored(comment):
+        return False
     body = comment_body(comment)
     lines = [line.strip() for line in body.splitlines() if line.strip()]
     if not lines:
@@ -277,6 +337,8 @@ def is_own_comment(comment: dict) -> bool:
 
 def planner_focus(comment: dict) -> str | None:
     """Only a first-line PLANNER route can request a technical plan."""
+    if not jira_author_id(comment) or is_bot_authored(comment):
+        return None
     lines = comment_body(comment).strip().splitlines()
     if not lines:
         return None
@@ -287,6 +349,8 @@ def planner_focus(comment: dict) -> str | None:
 
 
 def planner_receipt(comment: dict) -> str | None:
+    if not is_bot_authored(comment):
+        return None
     lines = comment_body(comment).strip().splitlines()
     if not lines or not lines[0].lstrip("#").strip().casefold().startswith("planner: planner update -"):
         return None
@@ -312,7 +376,16 @@ def planner_coordination(comment: dict) -> dict | None:
 def is_coordination_feedback(comment: dict) -> bool:
     lines = comment_body(comment).strip().splitlines()
     routed_to_coordinator = bool(lines and lines[0].strip().casefold().startswith(COORDINATOR_ROLE_PREFIX.casefold()))
-    return routed_to_coordinator and not is_own_comment(comment) and planner_focus(comment) is None and planner_receipt(comment) is None
+    return bool(routed_to_coordinator and jira_author_id(comment) and not is_bot_authored(comment))
+
+
+def plan_application_marker(comment_id: str, plan_digest: str) -> str:
+    return f"{PLAN_APPLICATION_PREFIX} {comment_id} {plan_digest}"
+
+
+def plan_application_started(items: list[dict], comment_id: str, plan_digest: str) -> bool:
+    marker = plan_application_marker(comment_id, plan_digest)
+    return any(is_bot_authored(item) and marker in comment_body(item).splitlines() for item in items)
 
 
 def search_all(jql: str, requested_fields: str = "*all") -> list[dict]:
@@ -557,7 +630,8 @@ def current_planner_plan(
     """Return the newest planner assignment block and whether it covers current tickets."""
     expected_tickets = {key_of(item) for item in children}
     current_hash = ticket_plan_digest(planner_ticket_snapshot(children, team_field_id))
-    for comment in reversed(comments(control)):
+    items = comments(control)
+    for comment in reversed(items):
         if not planner_receipt(comment):
             continue
         proposal = planner_coordination(comment)
@@ -569,6 +643,9 @@ def current_planner_plan(
                 "input_snapshot_hash": None,
                 "current_snapshot_hash": current_hash,
             }
+        plan_comment_id = str(comment.get("id") or "")
+        plan_digest = ticket_plan_digest(proposal)
+        applying = plan_application_started(items, plan_comment_id, plan_digest)
         assignments = proposal.get("ticket_assignments")
         plan_tickets = proposal.get("tickets") if isinstance(proposal.get("tickets"), list) else []
         proposals = {
@@ -612,17 +689,20 @@ def current_planner_plan(
                 planned_dependencies = set(assignment.get("dependencies", [])) if isinstance(assignment, dict) else set()
                 planned_dependencies = {generated.get(dep, dep) for dep in planned_dependencies}
                 planned_dependencies &= expected_tickets
-                stable_fields = {"summary", "description", "priority", "issue_type", "team_id", "assignee", "related"}
+                stable_fields = {"priority", "issue_type", "team_id", "assignee", "related"}
                 planned = planned_by_id.get(key, {})
-                normalized = dict(source)
+                allowed_text = {(source.get("summary"), source.get("description"))}
                 if planned.get("action") in {"refine", "split"}:
-                    normalized["summary"] = planned.get("summary", source.get("summary"))
-                    normalized["description"] = planned.get("description", source.get("description"))
-                if any(normalized.get(field) != live.get(field) for field in stable_fields):
+                    if applying:
+                        allowed_text.add(tuple(str(planned.get(field) or "").strip() for field in ("summary", "description")))
+                live_text = (live.get("summary"), live.get("description"))
+                if live_text not in allowed_text or any(source.get(field) != live.get(field) for field in stable_fields):
                     valid = False
-                if frozenset(live.get("blockers", [])) not in {
-                    frozenset(source.get("blockers", [])), frozenset(planned_dependencies),
-                }:
+                original_blockers = set(source.get("blockers", []))
+                actual_blockers = set(live.get("blockers", []))
+                if actual_blockers != original_blockers and not (
+                    applying and original_blockers <= actual_blockers <= (original_blockers | planned_dependencies)
+                ):
                     valid = False
             for key in removed:
                 if key in original_keys:
@@ -650,6 +730,9 @@ def current_planner_plan(
                 mapped_assignments[ticket_key] = mapped
         return {
             "comment_id": str(comment.get("id") or ""),
+            "plan_digest": plan_digest,
+            "application_started": applying,
+            "input_ticket_snapshot": source_snapshot,
             "assignments": mapped_assignments,
             "current": bool(valid),
             "input_snapshot_hash": proposal.get("input_snapshot_hash"),

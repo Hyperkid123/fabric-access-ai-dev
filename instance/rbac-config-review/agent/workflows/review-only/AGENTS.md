@@ -858,10 +858,11 @@ retryable.
    Finally run `python3 "<review-workflow-dir>/review_approval_label.py" --repo
    <owner>/<repo> --pr <number> --head-sha <head_sha> --base-sha <base_sha>
    --mode sync --ledger <ledger.json>`. It adds the approval label only when
-   there are no findings or every finding is already marked addressed by the
-   evidence and verifier pipeline; otherwise it removes the label. Keep the
+   there are no open findings. Verifier-rejected candidates remain in the
+   ledger and do not prevent approval. Keep the
    task in progress and retain the pending publication if this synchronization
-   fails. This label is not a GitHub `APPROVE` review event.
+   fails. Any automerge integration must require a check for the current
+   head and base revisions. This label is a status indicator.
    Every published summary and inline comment must carry the hidden marker
    `<!-- dev-review-bot:... -->`. The status summary also carries one
    `dev-review-bot:review-ledger:v1` payload. It contains only resume fields

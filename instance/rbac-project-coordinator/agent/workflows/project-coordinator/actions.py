@@ -38,6 +38,8 @@ from coordinator_helpers import (  # noqa: E402
     implementation_children,
     linked_issues,
     is_coordination_feedback,
+    is_authorized_approver,
+    is_bot_authored,
     is_own_comment,
     is_assigned,
     key_of,
@@ -47,6 +49,7 @@ from coordinator_helpers import (  # noqa: E402
     current_planner_plan,
     planner_focus,
     planner_receipt,
+    plan_application_marker,
     planner_ticket_snapshot,
     search_all,
     is_complete,
@@ -231,7 +234,7 @@ def write_definition_of_done(issue_key: str, plan_version: object, ticket: dict)
     return True
 
 
-def update_planned_ticket(ticket_key: str, ticket: dict) -> bool:
+def update_planned_ticket(ticket_key: str, ticket: dict, source: dict) -> bool:
     """Apply an approved refinement to an existing ticket's title and scope."""
     issue = get_issue(ticket_key)
     summary = str(ticket.get("summary") or "").strip()
@@ -242,6 +245,11 @@ def update_planned_ticket(ticket_key: str, ticket: dict) -> bool:
     current_description = str(value(issue, "description") or "").strip()
     if current_summary == summary and current_description == description:
         return False
+    if (current_summary, current_description) != (
+        str(source.get("summary") or "").strip(),
+        str(source.get("description") or "").strip(),
+    ):
+        raise ValueError(f"{ticket_key} changed while applying the approved refinement")
     call_write("jira_update_issue", {
         "issue_key": ticket_key,
         "fields": json.dumps({"summary": summary, "description": description}),
@@ -249,6 +257,8 @@ def update_planned_ticket(ticket_key: str, ticket: dict) -> bool:
     refreshed = get_issue(ticket_key)
     if str(value(refreshed, "summary") or "").strip() != summary:
         raise RuntimeError(f"Updated summary was not verified for {ticket_key}")
+    if str(value(refreshed, "description") or "").strip() != description:
+        raise RuntimeError(f"Updated description was not verified for {ticket_key}")
     return True
 
 
@@ -280,6 +290,8 @@ def approved_diff_selection(control: dict, approval_comment_id: str, planner_pla
     ]
     if len(plan_positions) != 1 or len(approval_positions) != 1 or plan_positions[0] >= approval_positions[0]:
         raise ValueError("Approval must follow the latest planner package")
+    if not is_authorized_approver(items[approval_positions[0]]):
+        raise ValueError("Jira commenter is not authorized to approve coordinator changes")
     diff_ids = {
         str(item.get("id")) for item in planner_plan.get("diff", [])
         if isinstance(item, dict) and re.fullmatch(r"D[1-9][0-9]*", str(item.get("id") or ""))
@@ -287,7 +299,7 @@ def approved_diff_selection(control: dict, approval_comment_id: str, planner_pla
     approvals = set()
     approval_re = re.compile(r"^COORDINATOR:\s*approve(?:\s+(all|D[1-9][0-9]*(?:,D[1-9][0-9]*)*))?\s*$", re.IGNORECASE)
     for item in items[plan_positions[0] + 1:approval_positions[0] + 1]:
-        if not is_coordination_feedback(item):
+        if not is_coordination_feedback(item) or not is_authorized_approver(item):
             continue
         lines = comment_body(item).strip().splitlines()
         if not lines:
@@ -329,6 +341,8 @@ def set_state(
     ):
         raise ValueError("A needs-plan project requires a fresh user-approved plan before changing state")
     if state == "dev-bot-coordinator:active":
+        if not approved_plan and state not in labels(control):
+            raise ValueError("Activation requires an approved planner package")
         children, assessment = fresh_assessment(control, config)
         if assessment["gaps"]:
             raise ValueError("Plan gate failed: " + "; ".join(assessment["gaps"]))
@@ -416,8 +430,10 @@ def sync_needs_info(request: dict, config: tuple[str, str, str]) -> dict:
     planner_plan = current_planner_plan(control, children, config[1], set(load_project_repos()))
     latest = next((
         item for item in reversed(comments(control))
-        if planner_receipt(item) or comment_body(item).strip().casefold().startswith(
-            "planner: planner update - repository mapping"
+        if planner_receipt(item) or (
+            is_bot_authored(item) and comment_body(item).strip().casefold().startswith(
+                "planner: planner update - repository mapping"
+            )
         )
     ), None)
     body = comment_body(latest) if latest else ""
@@ -510,14 +526,17 @@ def handoff(
     if planner_plan.get("questions"):
         raise ValueError("Blocking planner questions must be resolved before implementation handoff")
     if not approved_plan:
+        if "dev-bot-coordinator:active" not in control_states or not planner_plan.get("application_started"):
+            raise ValueError("Handoff requires an active project with an approved planner package")
         expected_snapshot_hash = request.get("approved_plan_snapshot_hash")
         actual_snapshot_hash = ticket_plan_digest(
             ticket_plan_snapshot(children, team_field_id, implementation_label)
         )
-        if expected_snapshot_hash is None and "dev-bot-coordinator:active" not in control_states:
-            pass
-        elif expected_snapshot_hash != actual_snapshot_hash:
+        if expected_snapshot_hash != actual_snapshot_hash:
             raise ValueError("Plan inputs changed after approval; refresh the PLANNER plan and request approval")
+        marker = f"Coordinator plan applied: {planner_plan['plan_digest']} {actual_snapshot_hash}"
+        if not any(is_bot_authored(item) and marker in comment_body(item).splitlines() for item in control_comments):
+            raise ValueError("The current ticket snapshot has no verified coordinator approval")
     ticket_key = request["ticket_key"]
     ready = {item["key"]: item for item in assessment["ready"]}
     if ticket_key not in ready:
@@ -668,6 +687,8 @@ def request_comment(
         raise ValueError("Coordinator-authored comments cannot authorize actions")
     if not is_coordination_feedback(item):
         raise ValueError("Coordinator actions require a first-line COORDINATOR: comment")
+    if not is_authorized_approver(item):
+        raise ValueError("Jira commenter is not authorized to approve coordinator changes")
     if not re.search(command_pattern, body, re.IGNORECASE):
         raise ValueError(f"User comment does not contain {requirement}")
     return item
@@ -810,6 +831,19 @@ def approve_setup(request: dict, config: tuple[str, str, str]) -> dict:
             "plan_applied": False,
             "next_action": "wait_for_remaining_diff_approval",
         }
+    if "dev-bot-coordinator:complete" in labels(control):
+        raise ValueError("Setup approval cannot change a complete project plan")
+    if "dev-bot-coordinator:active" in labels(control):
+        current_hash = ticket_plan_digest(ticket_plan_snapshot(children, team_field_id, implementation_label))
+        applied_marker = f"Coordinator plan applied: {planner_plan['plan_digest']} {current_hash}"
+        if any(is_bot_authored(item) and applied_marker in comment_body(item).splitlines() for item in comments(control)):
+            raise ValueError("This plan has already been applied to the active project")
+    if not planner_plan.get("application_started"):
+        marker = plan_application_marker(str(planner_plan["comment_id"]), planner_plan["plan_digest"])
+        call_write("jira_add_comment", {
+            "issue_key": key_of(control),
+            "comment": "COORDINATOR: Coordinator update - Applying approved plan\n\n" + marker,
+        })
     if direct_plan_approval:
         parent_issue = get_issue(parent)
         for planned in planner_plan.get("tickets", []):
@@ -845,9 +879,15 @@ def approve_setup(request: dict, config: tuple[str, str, str]) -> dict:
                     parent_issue=parent_issue,
                 )
             elif action in {"refine", "split"}:
-                update_planned_ticket(proposal_id, planned)
+                source = (planner_plan.get("input_ticket_snapshot") or {}).get(proposal_id)
+                if not isinstance(source, dict):
+                    raise ValueError(f"Planner refinement {proposal_id} has no original ticket snapshot")
+                checked_child(control, proposal_id, team_field_id)
+                update_planned_ticket(proposal_id, planned, source)
             elif action == "remove_from_epic":
-                remove_ticket_from_epic(proposal_id, parent)
+                if proposal_id in {key_of(child) for child in children}:
+                    checked_child(control, proposal_id, team_field_id)
+                    remove_ticket_from_epic(proposal_id, parent)
         control = get_issue(key_of(control))
         siblings = search_all(f'parent = "{parent}" ORDER BY key ASC')
         children = implementation_children(siblings, control, team_field_id)
@@ -957,9 +997,6 @@ def approve_setup(request: dict, config: tuple[str, str, str]) -> dict:
     current_control_labels = labels(control)
     if any(PHASE_RE.fullmatch(label) for label in current_control_labels):
         raise ValueError("Phase labels belong on implementation tickets, not the control ticket")
-    current_states = set(current_control_labels) & COORD_STATES
-    if "dev-bot-coordinator:active" in current_states or "dev-bot-coordinator:complete" in current_states:
-        raise ValueError("Setup approval cannot change an active or complete project plan")
 
     phase_updates: dict[str, list[str]] = {}
     for ticket_key, phase in phase_by_ticket.items():
@@ -1053,6 +1090,16 @@ def approve_setup(request: dict, config: tuple[str, str, str]) -> dict:
         if ticket["implementation_labeled"] and ticket["phase_labels"] == [assessment["current_phase"]]
     ] if assessment["current_phase"] else []
     if not assessment["gaps"]:
+        snapshot_hash = ticket_plan_digest(ticket_plan_snapshot(assessed_children, team_field_id, implementation_label))
+        applied_marker = f"Coordinator plan applied: {planner_plan['plan_digest']} {snapshot_hash}"
+        if not any(
+            is_bot_authored(item) and applied_marker in comment_body(item).splitlines()
+            for item in comments(refreshed_control)
+        ):
+            call_write("jira_add_comment", {
+                "issue_key": key_of(control),
+                "comment": "COORDINATOR: Coordinator update - Applied approved plan\n\n" + applied_marker,
+            })
         set_state(
             {"control_key": key_of(control), "state": "dev-bot-coordinator:active"},
             config,
@@ -1449,7 +1496,7 @@ def comment_control(request: dict, config: tuple[str, str, str]) -> dict:
         raise ValueError("Pass next_steps separately; the action adds the footer")
     marker = f"Coordinator action: {action_id}"
     existing_comments = comments(control)
-    if any(marker in comment_body(item) for item in existing_comments):
+    if any(is_own_comment(item) and marker in comment_body(item).splitlines() for item in existing_comments):
         return {"control_key": key_of(control), "commented": False, "action_id": action_id}
     update_number = sum(1 for item in existing_comments if is_own_comment(item)) + 1
     footer = "### Possible next steps\n" + "\n".join(f"- {step.strip()}" for step in next_steps)

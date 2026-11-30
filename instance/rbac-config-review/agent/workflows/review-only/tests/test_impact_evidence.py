@@ -83,7 +83,7 @@ def test_evidence_gate_accepts_pinned_related_code_and_confirmed_verdict(tmp_pat
     }]})
     body = evidence.render_review(manifest, accepted)
     assert body.startswith("## Review 1\n")
-    assert "Findings (1 total; 1 open, 0 addressed)" in body
+    assert "Findings (1 total; 0 accepted, 0 rejected, 0 addressed, 1 follow-up)" in body
     inline = evidence.render_inline_comments(accepted)[0]["body"]
     assert "org/hbi/blob/" + "c" * 40 + "/client.py#L1" in inline
     assert "dev-review-bot:fabric-access-review:" + "a" * 40 + ":" + "b" * 40 in body
@@ -94,7 +94,7 @@ def test_evidence_gate_rejects_missing_consumer_or_unpinned_source(tmp_path):
     report = impact.make_impact_report(manifest, PATCH)
     proposed = finding()
     proposed["evidence"]["refs"] = [{
-        "repo": "org/rbac", "sha": "a" * 40, "file": "api/permissions.py", "line": 1,
+        "id": "R1", "repo": "org/rbac", "sha": "a" * 40, "file": "api/permissions.py", "line": 1,
     }]
     with pytest.raises(evidence.EvidenceError, match="related-repository"):
         evidence.validate_findings({"findings": [proposed]}, manifest, report)
