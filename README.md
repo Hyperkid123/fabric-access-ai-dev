@@ -112,10 +112,13 @@ configuration.
    PLANNER: /coord plan
    ~~~
 
-   The scheduled scan reads the Epic, existing tickets, repository context,
-   and declared project documentation. It publishes Questions, a Coverage
-   matrix, and an individually identified Diff, in that order. Tickets needing
-   clarification receive dev-bot-needs-info on the next coordinator scan.
+   The scheduled scan first maps the existing tickets to repositories using
+   review-context.yaml and the available ticket evidence. It lists known
+   mappings on the control ticket and asks for any missing ones. Add requested
+   repository labels to the Epic and answer with a new `PLANNER: /coord plan`
+   comment. Tickets needing clarification receive `dev-bot-needs-info`.
+   After the mapping is resolved, the planner publishes Questions, a Coverage
+   matrix, and an individually identified Diff, in that order.
 5. Answer blocking questions and request a revised plan if needed. Approve the
    current diff with:
 

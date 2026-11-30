@@ -11,6 +11,8 @@ import re
 import sys
 from pathlib import Path
 
+import yaml
+
 sys.path.insert(0, str(Path.cwd() / ".claude" / "skills"))
 sys.path.insert(0, str(Path.cwd() / "presets" / "shared" / "preflight"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "project-coordinator"))
@@ -18,6 +20,7 @@ from actions import COMMAND_HELP_FOOTER  # noqa: E402
 from jira_mcp import jira_call, jira_cleanup  # noqa: E402
 from coordinator_helpers import (  # noqa: E402
     PLANNER_RECEIPT,
+    comment_body,
     comments,
     fabric_setting,
     key_of,
@@ -34,6 +37,7 @@ from coordinator_helpers import (  # noqa: E402
     value,
 )
 from plan_contract import compatibility_assignments, load_plan, render_approval_sections, validate_plan  # noqa: E402
+from repository_review import render_review, review_from_comment, validate_review  # noqa: E402
 
 COMMENT_LIMIT = 100
 REVIEW_AGENT = Path(__file__).resolve().parents[4] / "rbac-config-review" / "agent"
@@ -164,7 +168,34 @@ def current_request(
         implementation_tickets = [issue_context(item) for item in children]
         ticket_snapshot = planner_ticket_snapshot(children, team_field_id)
         ticket_snapshot_hash = ticket_plan_digest(ticket_snapshot)
+    request_index = items.index(matched[0])
+    previous_review = None
+    for item in reversed(items[:request_index]):
+        candidate = review_from_comment(comment_body(item))
+        if not candidate or candidate.get("ticket_snapshot_hash") != ticket_snapshot_hash:
+            continue
+        expected = {ticket["key"] for ticket in implementation_tickets}
+        entries = candidate.get("tickets")
+        if isinstance(entries, list) and len(entries) == len(expected) and all(
+            isinstance(entry, dict) and isinstance(entry.get("ticket_id"), str) for entry in entries
+        ) and {
+            entry.get("ticket_id") for entry in entries
+        } == expected:
+            previous_review = candidate
+            break
     repo_catalog = json.loads((REVIEW_AGENT / "project-repos.json").read_text(encoding="utf-8"))
+    context = yaml.safe_load((REVIEW_AGENT / "review-context.yaml").read_text(encoding="utf-8"))
+    profiles = context.get("repositories") if isinstance(context, dict) else None
+    if not isinstance(profiles, dict):
+        raise ValueError("review-context.yaml must contain a repositories mapping")
+    repository_context = {}
+    for name, profile in profiles.items():
+        if name not in repo_catalog or not isinstance(profile, dict):
+            continue
+        repository_context[name] = {
+            "related": profile.get("related") or [],
+            "docs": profile.get("docs") or [],
+        }
     data = {
         "control_key": control_key,
         "comment_id": comment_id,
@@ -175,6 +206,8 @@ def current_request(
         "ticket_snapshot": ticket_snapshot,
         "ticket_snapshot_hash": ticket_snapshot_hash,
         "available_repositories": sorted(repo_catalog),
+        "repository_context": repository_context,
+        "previous_repository_review": previous_review,
         "focus": focus,
         "docs_base": os.getenv("BOT_PLANNER_DOCS_BASE_URL", "").strip(),
         "docs_glob": os.getenv("BOT_PLANNER_DOCS_GLOB", "").strip() or "*.md",
@@ -189,6 +222,84 @@ def validate_draft(manifest_path: Path, plan_path: Path) -> dict:
     plan = load_plan(plan_path.read_text(encoding="utf-8"))
     errors = validate_plan(plan, manifest)
     return {"status": "valid" if not errors else "invalid", "errors": errors}
+
+
+def current_manifest_request(manifest: dict) -> dict:
+    parent = manifest.get("parent") or {}
+    request = current_request(manifest["control_key"], manifest["comment_id"], manifest.get("parent_key") or parent.get("key"))
+    if manifest["request_id"] != request["request_id"]:
+        raise RuntimeError(f"{manifest['control_key']}: the planner inputs changed after the review was drafted")
+    return request
+
+
+def publish_repository_review(manifest_path: Path, review_path: Path) -> dict:
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    review = load_plan(review_path.read_text(encoding="utf-8"))
+    errors = validate_review(review, manifest)
+    if errors:
+        raise ValueError("Repository review invalid: " + "; ".join(errors))
+    request = current_manifest_request(manifest)
+    selected = set(manifest.get("parent", {}).get("repo_labels") or [])
+    missing_labels = sorted({
+        f"repo:{item['repository']}" for item in review["tickets"]
+        if item.get("repository") and f"repo:{item['repository']}" not in selected
+    })
+    unresolved = [
+        item["ticket_id"] for item in review["tickets"]
+        if item.get("repository") is None or f"repo:{item['repository']}" in missing_labels
+    ]
+    payload = {"request_id": manifest["request_id"], "ticket_snapshot_hash": manifest["ticket_snapshot_hash"], "tickets": review["tickets"], "needs_info": unresolved}
+    control = get_issue(manifest["control_key"], comments=True)
+    marker = f"Repository review request: {manifest['comment_id']}"
+    for item in comments(control):
+        body = comment_body(item)
+        if marker in body.splitlines():
+            if review_from_comment(body) != payload:
+                raise ValueError("A different repository review is already posted; request a new plan")
+            return {"status": "needs_input" if unresolved else "ready", "unresolved": unresolved, "comment_id": item.get("id")}
+    body = f"PLANNER: Planner update - Repository mapping for {request['parent']['key']}\n\n"
+    body += render_review(review) + "\n\n"
+    body += "```planner-repository-review\n" + json.dumps(payload, sort_keys=True) + "\n```\n\n"
+    body += marker + "\n"
+    if unresolved:
+        if any(item.get("repository") is None for item in review["tickets"]):
+            body += (
+                "\nSpecify the repository for each unresolved ticket in a new control-ticket comment, "
+                "for example `PLANNER: /coord plan RHCLOUD-123=rbac-config`. "
+                "Choose a configured repository or add it to the repository configuration first.\n"
+            )
+        if missing_labels:
+            body += "\nAdd these repository labels to the Epic so its source context can be loaded: " + ", ".join(missing_labels) + ". Then post `PLANNER: /coord plan` on the control ticket.\n"
+        body += f"\n{PLANNER_RECEIPT} {manifest['comment_id']}"
+    else:
+        body += "\nRepository mapping is complete; the planner will continue with the plan."
+    result = call("jira_add_comment", {"issue_key": manifest["control_key"], "comment": body})
+    return {"status": "needs_input" if unresolved else "ready", "unresolved": unresolved, "comment_id": result.get("id")}
+
+
+def require_repository_review(manifest: dict, plan: dict | None) -> None:
+    control = get_issue(manifest["control_key"], comments=True)
+    marker = f"Repository review request: {manifest['comment_id']}"
+    found = [review_from_comment(comment_body(item)) for item in comments(control) if marker in comment_body(item).splitlines()]
+    if len(found) != 1 or not isinstance(found[0], dict):
+        raise ValueError("Publish the repository review before publishing the plan")
+    review = found[0]
+    if review.get("request_id") != manifest["request_id"] or review.get("ticket_snapshot_hash") != manifest["ticket_snapshot_hash"]:
+        raise ValueError("Repository review does not match the current planner inputs")
+    errors = validate_review(review, manifest)
+    if errors:
+        raise ValueError("Repository review invalid: " + "; ".join(errors))
+    if review.get("needs_info") or any(item.get("repository") is None for item in review["tickets"]):
+        raise ValueError("Resolve all repository questions before publishing the plan")
+    if plan is None:
+        return
+    mappings = {item["ticket_id"]: item["repository"] for item in review["tickets"]}
+    for ticket in plan.get("tickets", []):
+        if not isinstance(ticket, dict) or ticket.get("action") == "remove_from_epic":
+            continue
+        key = ticket.get("id")
+        if key in mappings and (ticket.get("routing") or {}).get("repository") != mappings[key]:
+            raise ValueError(f"{key} repository differs from the published repository review; request a new plan")
 
 
 def publish(manifest_path: Path) -> dict:
@@ -240,6 +351,7 @@ def publish(manifest_path: Path) -> dict:
     request = current_request(control_key, comment_id, expected_parent)
     if manifest["request_id"] != request["request_id"]:
         raise RuntimeError(f"{control_key}: the planner inputs changed after the plan was drafted")
+    require_repository_review(manifest, plan_data)
     warnings = manifest["warnings"]
     parent = request["parent"]["key"]
     if not manifest.get("context_available"):
@@ -281,6 +393,9 @@ def main() -> None:
     check = commands.add_parser("validate")
     check.add_argument("manifest", type=Path)
     check.add_argument("plan", type=Path)
+    review = commands.add_parser("review-repositories")
+    review.add_argument("manifest", type=Path)
+    review.add_argument("review", type=Path)
     args = parser.parse_args()
     try:
         if args.action == "build":
@@ -292,6 +407,8 @@ def main() -> None:
             )
         elif args.action == "publish":
             result = publish(args.manifest)
+        elif args.action == "review-repositories":
+            result = publish_repository_review(args.manifest, args.review)
         else:
             result = validate_draft(args.manifest, args.plan)
             if result["errors"]:

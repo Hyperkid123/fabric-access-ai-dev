@@ -7,6 +7,7 @@ import json
 import os
 import re
 from collections import defaultdict
+from pathlib import Path
 
 from jira_mcp import jira_call
 
@@ -47,6 +48,15 @@ HUMAN_READY_LABEL = "dev-bot-human-ready"
 NEEDS_INFO_LABEL = "dev-bot-needs-info"
 PAGE_SIZE = 50
 PLAN_TICKET_LABEL_PREFIX = "plan-ticket:"
+
+
+def load_project_repos() -> dict:
+    """Read the configured review repository catalog shared by the workflows."""
+    path = Path(__file__).resolve().parents[4] / "rbac-config-review" / "agent" / "project-repos.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError("Review project-repos.json must contain a repository mapping")
+    return data
 
 
 def fields(issue: dict) -> dict:

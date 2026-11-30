@@ -357,6 +357,8 @@ def build_context(
         "ticket_snapshot": request["ticket_snapshot"],
         "ticket_snapshot_hash": request["ticket_snapshot_hash"],
         "available_repositories": request["available_repositories"],
+        "repository_context": request.get("repository_context", {}),
+        "previous_repository_review": request.get("previous_repository_review"),
         "focus": request["focus"],
         "request_id": request["request_id"],
         "project_documents": project_docs,
