@@ -32,18 +32,19 @@ workflow instructions.
 ## Planner handoff and approval
 
 1. When preflight routes a `PLANNER: /coord plan` request, follow
-   `../project-planner/AGENTS.md`, build the pinned context, ask the planner
-   subagent for `plan.vN.yaml`, validate it, allow no more than three planner
+   `../project-planner/AGENTS.md`, build the pinned context, publish the early
+   ticket-to-repository review, then ask the planner subagent for `plan.vN.yaml`
+   after repository questions are answered. Validate it, allow no more than three planner
    revisions after the first draft, and publish it. Do not run a manual bot
    cycle; the scheduled scan handles the request.
 2. On the next coordinator cycle, re-read the Epic, control ticket, same-Team
    child tickets, comments, labels, and Jira links. Require the latest planner
-   package to match current planning inputs.
+   package or repository review to match current planning inputs.
 3. Before presenting approval or dispatching work, call `sync-needs-info` with
    the control key. It applies `dev-bot-needs-info` to current same-Team Epic
-   tickets named by blocking questions and removes it from tickets no longer
-   questioned by the latest plan. Do not dispatch tickets while the plan has
-   blocking questions.
+   tickets named by blocking questions or needing repository information and
+   removes it from tickets no longer questioned by the latest plan or review.
+   Do not dispatch tickets while questions remain.
 4. Present the planner package without redesigning its plan. The package order
    is **Questions**, **Coverage matrix**, **Diff**. Include a short summary of
    the agent and human lanes, dependencies, assumptions, and what must happen

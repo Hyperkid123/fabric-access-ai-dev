@@ -17,5 +17,6 @@ permissions:
 ---
 
 Load the project-planning skill and use the supplied context manifest and its
-local snapshots to produce one Jira comment body as Markdown. Return the body
-to the caller. This role reads the planner context and drafts a technical plan.
+local snapshots. Return either the requested repository review YAML or the
+versioned plan YAML to the caller. The caller writes and publishes the result;
+this role has no write or Jira permissions.

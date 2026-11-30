@@ -45,7 +45,9 @@ from coordinator_helpers import (  # noqa: E402
     load_project_repos,
     parent_key,
     current_planner_plan,
+    planner_focus,
     planner_receipt,
+    planner_ticket_snapshot,
     search_all,
     is_complete,
     team_id,
@@ -412,8 +414,34 @@ def sync_needs_info(request: dict, config: tuple[str, str, str]) -> dict:
     control = checked_control(request["control_key"], config)
     children, _ = fresh_assessment(control, config)
     planner_plan = current_planner_plan(control, children, config[1], set(load_project_repos()))
-    if not planner_plan["current"]:
-        raise ValueError("A current planner plan is required before syncing clarification labels")
+    latest = next((
+        item for item in reversed(comments(control))
+        if planner_receipt(item) or comment_body(item).strip().casefold().startswith(
+            "planner: planner update - repository mapping"
+        )
+    ), None)
+    body = comment_body(latest) if latest else ""
+    if body.strip().casefold().startswith("planner: planner update - repository mapping"):
+        match = re.search(r"```planner-repository-review\s*(.*?)\s*```", body, re.I | re.S)
+        try:
+            review = json.loads(match[1]) if match else None
+        except json.JSONDecodeError:
+            review = None
+        tickets = review.get("tickets") if isinstance(review, dict) else None
+        if (
+            not isinstance(tickets, list)
+            or review.get("ticket_snapshot_hash") != ticket_plan_digest(planner_ticket_snapshot(children, config[1]))
+            or any(not isinstance(item, dict) or not isinstance(item.get("ticket_id"), str) for item in tickets)
+            or {item["ticket_id"] for item in tickets} != {key_of(child) for child in children}
+            or len(tickets) != len(children)
+            or not isinstance(review.get("needs_info"), list)
+            or any(not isinstance(item, str) for item in review["needs_info"])
+            or not set(review["needs_info"]).issubset({key_of(child) for child in children})
+        ):
+            raise ValueError("A current planner plan or repository review is required before syncing clarification labels")
+        planner_plan = {"questions": [{"ticket_ids": review["needs_info"]}], "tickets": []}
+    elif not planner_plan["current"]:
+        raise ValueError("A current planner plan or repository review is required before syncing clarification labels")
     question_targets = {
         str(ticket_id)
         for question in planner_plan.get("questions", [])
@@ -463,6 +491,13 @@ def handoff(
 ) -> dict:
     control = checked_control(request["control_key"], config)
     _, team_field_id, implementation_label = config
+    control_comments = comments(control)
+    handled_requests = {planner_receipt(item) for item in control_comments}
+    if any(
+        planner_focus(item) is not None and str(item.get("id") or "") not in handled_requests
+        for item in control_comments
+    ):
+        raise ValueError("A planner request is still pending; wait for the current plan before handoff")
     control_states = set(labels(control)) & STATES
     if "dev-bot-coordinator:needs-plan" in control_states and not approved_plan:
         raise ValueError("Plan changes are waiting for a new user approval before handoff")

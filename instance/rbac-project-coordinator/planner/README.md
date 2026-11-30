@@ -14,9 +14,16 @@ DAG through repository Rehor bots or existing human owners.
 2. Post `PLANNER: /coord plan` on the existing coordinator control ticket.
    Add optional focus after the command on the same first line, for example
    `PLANNER: /coord plan Focus on rollout and rollback`.
-3. Wait for the scheduled scan. The planner reads the Epic, existing same-Team
-   tickets, repository context, and declared project documentation. It
-   publishes one approval package on the control ticket with **Questions**,
+3. Wait for the scheduled scan. The planner first maps each existing same-Team
+   ticket to a repository using [review-context.yaml](../../rbac-config-review/agent/review-context.yaml),
+   ticket evidence, and any supplied answers. The control ticket lists known
+   mappings and asks for missing or ambiguous ones. For missing source context,
+   add the requested `repo:` labels to the Epic. Answer on the control ticket
+   with a new `PLANNER: /coord plan RHCLOUD-123=rbac-config` comment. Affected
+   tickets receive `dev-bot-needs-info` until the revised review resolves them.
+4. Once the repository mapping is complete, the planner reads the selected
+   repository context and declared project documentation. It publishes an
+   approval package on the control ticket with **Questions**,
    **Coverage matrix**, and **Diff**, in that order. The package contains the
    versioned YAML plan and its input snapshot.
 
