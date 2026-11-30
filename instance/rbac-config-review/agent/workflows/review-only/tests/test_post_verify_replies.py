@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-WORKFLOW_DIR = Path(__file__).resolve().parents[2]
+WORKFLOW_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(WORKFLOW_DIR))
 
 import post_verify_replies as replies  # noqa: E402

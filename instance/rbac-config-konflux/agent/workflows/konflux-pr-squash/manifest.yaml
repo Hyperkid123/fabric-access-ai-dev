@@ -2,10 +2,6 @@ name: konflux-pr-consolidation
 type: workflow
 description: Consolidate Bot prs into specific environments and projects for ease of review
 
-preflight:
-  - 01-gh-pr-status.py
-  - 02-check-bot-prs.py
-
 shared_skills:
   - push-and-pr        # Git push + PR creation
 

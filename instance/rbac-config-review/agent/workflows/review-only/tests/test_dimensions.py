@@ -4,7 +4,7 @@ from pathlib import Path
 
 import yaml
 
-SKILL = Path(__file__).resolve().parents[4] / "skills" / "dimensional-review"
+SKILL = Path(__file__).resolve().parents[3] / "skills" / "dimensional-review"
 
 
 def test_documentation_and_observability_are_selected_for_any_changed_file():

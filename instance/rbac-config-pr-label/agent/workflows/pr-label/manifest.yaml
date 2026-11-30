@@ -2,10 +2,6 @@ name: pr-label
 type: workflow
 description: Pick up GitHub PRs labeled for the bot, push commits onto them, and address review comments
 
-preflight:
-  - 01-gh-pr-status.py
-  - 02-labeled-prs.py
-
 shared_skills:
   - push-and-pr
 

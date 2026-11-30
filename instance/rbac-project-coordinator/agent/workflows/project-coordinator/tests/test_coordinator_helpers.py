@@ -9,17 +9,15 @@ from pathlib import Path
 
 import pytest
 
-WORKFLOW = Path(__file__).resolve().parents[2]
-REPO = Path(__file__).resolve().parents[7]
+WORKFLOW = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(WORKFLOW))
-sys.path.insert(0, str(REPO / "dev-bot" / "presets" / "shared" / "preflight"))
 jira_stub = types.ModuleType("jira_mcp")
 jira_stub.jira_call = lambda *_args, **_kwargs: None
 jira_stub.jira_cleanup = lambda: None
 sys.modules.setdefault("jira_mcp", jira_stub)
 
 import actions  # noqa: E402
-import project_coordinator as coordinator  # noqa: E402
+import coordinator_helpers as coordinator  # noqa: E402
 
 TEAM_FIELD = "customfield_12345"
 TEAM_ID = "42"
@@ -63,44 +61,6 @@ def add_planner_comment(control: dict, children: list[dict], assignments: dict, 
     )
     control["fields"]["comment"]["comments"].append({"id": comment_id, "body": body})
     return snapshot_hash
-
-
-def test_control_ticket_planner_command_uses_coordinator_preflight(monkeypatch, tmp_path, capsys):
-    control = issue("RHCLOUD-101", labels=[CONFIG[0]])
-    control["fields"]["assignee"] = {"displayName": "Assigned Coordinator"}
-    parent = issue("RHCLOUD-100", parent=None, description="Parent project brief")
-    before = coordinator.fingerprint(parent, control, [], TEAM_FIELD)
-    command = {"id": "504", "body": "PLANNER: /coord plan Describe the approved rollout"}
-    control["comments"] = [command]
-    assert coordinator.fingerprint(parent, control, [], TEAM_FIELD) == before
-
-    monkeypatch.setenv("BOT_LABEL", CONFIG[0])
-    monkeypatch.setenv("BOT_TEAM_FIELD_ID", TEAM_FIELD)
-    monkeypatch.setenv("BOT_IMPLEMENTATION_LABEL", CONFIG[2])
-    monkeypatch.setenv("BOT_PLANNER_DOCS_BASE_URL", "https://gitlab.example.com/team/docs/")
-    monkeypatch.setattr(coordinator, "PLANNER_REQUEST_DIR", tmp_path)
-    monkeypatch.setattr(coordinator, "search_all", lambda *_args: [control])
-    monkeypatch.setattr(coordinator, "get_issue", lambda key: {"RHCLOUD-101": control}[key])
-    monkeypatch.setattr(coordinator, "load_tasks", lambda: pytest.fail("Planner must not use coordinator tasks"))
-    coordinator.main()
-    output = json.loads(capsys.readouterr().out)
-    assert output["status"] == "start"
-    assert json.loads(output["content"]) == {
-        "planner": {"control_key": "RHCLOUD-101", "comment_id": "504", "parent_key": "RHCLOUD-100"},
-    }
-    settings = json.loads((tmp_path / "RHCLOUD-101-504.json").read_text())
-    assert settings["docs_base"] == "https://gitlab.example.com/team/docs/"
-    with pytest.raises(ValueError, match="first-line COORDINATOR"):
-        actions.request_comment(control, "504", actions.SETUP_APPROVAL_RE.pattern)
-
-    control["comments"].append({"id": "505", "body": (
-        f"{coordinator.PLANNER_HEADING} for RHCLOUD-100\n\n"
-        f"{coordinator.PLANNER_RECEIPT} 504"
-    )})
-    assert coordinator.pending_planner_request(control, CONFIG[0]) is None
-    assert coordinator.fingerprint(parent, control, [], TEAM_FIELD) != before
-    assert coordinator.planner_focus({"body": "/coord plan"}) is None
-    assert coordinator.planner_focus({"body": "PLANNER: /coord plan"}) == ""
 
 
 def test_parallel_first_tickets_and_release_pending_unblock_next_phase():
@@ -367,26 +327,6 @@ def test_review_label_is_added_to_matching_open_prs_only(jira_store, monkeypatch
     assert any(call[:2] == ["pr", "edit"] for call in gh_calls)
 
 
-def test_open_pr_snapshot_detects_pr_only_changes(jira_store, monkeypatch):
-    store, _ = jira_store
-    child = store["RHCLOUD-102"]
-    child["fields"]["labels"].extend(["repo:rbac-config", CONFIG[2]])
-    monkeypatch.setattr(coordinator.subprocess, "run", lambda *_args, **_kwargs: types.SimpleNamespace(
-        returncode=0,
-        stdout=json.dumps([
-            {"number": 12, "title": "[RHCLOUD-102] Implement access check", "labels": [{"name": "dev-bot-review"}], "url": "https://github.com/project-kessel/rbac-config/pull/12"},
-            {"number": 13, "title": "[RHCLOUD-1020] Similar key", "labels": [], "url": "https://github.com/project-kessel/rbac-config/pull/13"},
-        ]),
-        stderr="",
-    ))
-    repos = {"rbac-config": {"upstream": "https://github.com/project-kessel/rbac-config.git"}}
-    snapshot, errors = coordinator.open_pr_snapshot([child], CONFIG[2], repos)
-    assert errors == {}
-    assert [pr["number"] for pr in snapshot["RHCLOUD-102"]] == [12]
-    before = coordinator.fingerprint(store["RHCLOUD-100"], store["RHCLOUD-101"], [child], TEAM_FIELD)
-    after = coordinator.fingerprint(store["RHCLOUD-100"], store["RHCLOUD-101"], [child], TEAM_FIELD, snapshot)
-    assert before != after
-
 def test_subtask_inherits_parent_team_and_refuses_mismatch(jira_store):
     store, _ = jira_store
     parent = store["RHCLOUD-100"]
@@ -418,46 +358,6 @@ def test_normal_ticket_creation_requires_explicit_named_proposal(jira_store):
     created = actions.create_ticket(request, CONFIG)
     assert created["ticket_key"] == "RHCLOUD-105"
     assert store["RHCLOUD-105"]["fields"]["labels"] == ["phase:01"]
-
-
-def test_preflight_bootstrap_then_skips_unchanged_and_wakes_on_completion(monkeypatch):
-    control = issue("RHCLOUD-101", labels=["dev-bot-coordinator", "repo:rbac-config"])
-    first = issue("RHCLOUD-102", labels=["phase:01"], links=[relates("RHCLOUD-101")])
-    parent = issue("RHCLOUD-100", parent=None)
-    outputs = []
-    tasks = {}
-
-    monkeypatch.setattr(coordinator, "search_all", lambda jql, _fields="*all": [control] if "labels =" in jql else [control, first])
-    monkeypatch.setattr(coordinator, "get_issue", lambda key: {"RHCLOUD-101": control, "RHCLOUD-100": parent}[key])
-    monkeypatch.setattr(coordinator, "load_tasks", lambda: tasks)
-    monkeypatch.setattr(coordinator, "load_project_repos", lambda: {"rbac-config": {}})
-    monkeypatch.setattr(coordinator, "output_result", lambda status, content: outputs.append((status, content)))
-    monkeypatch.setattr(coordinator, "jira_cleanup", lambda: None)
-    monkeypatch.setenv("BOT_JIRA_PROJECT", "RHCLOUD")
-    monkeypatch.setenv("BOT_LABEL", CONFIG[0])
-    monkeypatch.setenv("BOT_TEAM_FIELD_ID", TEAM_FIELD)
-    monkeypatch.setenv("BOT_IMPLEMENTATION_LABEL", CONFIG[2])
-
-    coordinator.main()
-    assert outputs[-1][0] == "start"
-    project = json.loads(outputs[-1][1])["projects"][0]
-    assert project["first_run"] is True
-    tasks["RHCLOUD-101"] = {"external_key": "RHCLOUD-101", "metadata": {"snapshot_hash": project["snapshot_hash"]}}
-    control["fields"]["labels"].append("dev-bot-coordinator:active")
-    coordinator.main()
-    assert outputs[-1][0] == "skip"
-
-    first["fields"]["status"]["name"] = "Release Pending"
-    coordinator.main()
-    assert outputs[-1][0] == "start"
-
-
-def test_state_label_does_not_wake_preflight():
-    control = issue("RHCLOUD-101", labels=["dev-bot-coordinator", "dev-bot-coordinator:needs-plan"])
-    parent = issue("RHCLOUD-100", parent=None)
-    original = coordinator.fingerprint(parent, control, [], TEAM_FIELD)
-    control["fields"]["labels"][-1] = "dev-bot-coordinator:blocked"
-    assert coordinator.fingerprint(parent, control, [], TEAM_FIELD) == original
 
 
 def test_truncated_control_comments_fail_closed():

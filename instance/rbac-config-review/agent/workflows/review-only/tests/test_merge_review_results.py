@@ -4,7 +4,7 @@ import json
 import sys
 from pathlib import Path
 
-WORKFLOW_DIR = Path(__file__).resolve().parents[2]
+WORKFLOW_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(WORKFLOW_DIR))
 
 import merge_review_results as merge  # noqa: E402

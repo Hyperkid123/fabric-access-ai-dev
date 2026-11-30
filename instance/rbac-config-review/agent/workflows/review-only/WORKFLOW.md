@@ -37,7 +37,7 @@ flowchart LR
     GH1["GitHub PR"] --> A
     Memory[("bot-memory")] <--> A
     subgraph Cycle["one cycle, at most one PR"]
-        A["Preflight<br/>(review_queue.py)"] -->|authorized full review| X["Clear prior approval label<br/>(review_approval_label.py)"]
+        A["Rehor preflight<br/>(fabric-review-queue)"] -->|authorized full review| X["Clear prior approval label<br/>(review_approval_label.py)"]
         A -->|other review work| B["Context<br/>(build_context.py)"]
         X --> B
         B --> P["Select review profile<br/>(review_skills.py)"]
@@ -68,14 +68,14 @@ start a model session.
 
 | Piece | File | Script or AI | Role |
 |---|---|---|---|
-| Queue | `preflight/01-review-queue.py` → `review_queue.py` | Script | Scans configured repositories and candidate PRs with bounded concurrency; picks one newly label-authorized review, approval-gated revision/re-review, feedback pass, or lifecycle reconciliation; checks unseen human comments before a feedback session |
+| Queue | Rehor `fabric-review-queue` preflight | Script | Scans configured repositories and candidate PRs with bounded concurrency; picks one newly label-authorized review, approval-gated revision/re-review, feedback pass, or lifecycle reconciliation; checks unseen human comments before a feedback session |
 | Config validation | `review_config.py` | Script | Loads and strictly validates `review-context.yaml` (GitHub URL shape, `.md`-only doc links, unique ids) |
 | Context builder | `build_context.py` | Script | Checks out the PR head read-only, clones related repos at a pinned SHA, fetches configured Markdown docs at a pinned commit, writes `manifest.json` |
 | Skill preparation | `review_skills.py` | Script | Selects dimensions, reads selected recipe YAML at a pinned commit, and generates per-run review skills |
 | Package upgrade profile | `dimensions.yaml` + `review_skills.py` | Script | Routes dependency-manifest-only diffs to a dedicated Luna `package-upgrades` reviewer plus `cross-repo-dependencies`; it checks official changelogs and CVE advisories against application use |
 | Documentation-only profile | `dimensions.yaml` + `review_skills.py` | Script | Routes documentation-only diffs to `documentation`, `cross-repo-dependencies`, and `architecture` instead of the full default dimension set |
 | Impact analysis | `impact_analysis.py` | Script | Deterministically (no LLM) extracts changed identifiers from the diff and `git grep`-matches them in related repos → `impact.json`'s `consumer_usages` (candidates, not confirmed breakage) |
-| PR command detection | `rereview_requests.py`, `review_bot_commands.py`, `review_queue.py` | Script | Finds exact verification/re-review commands and new `/review-bot` requests in top-level comments, inline threads, and submitted review bodies; the runner answers generic requests from pinned context after organization-membership checks |
+| PR command detection | Rehor `fabric-review-queue` preflight, `rereview_requests.py`, `review_bot_commands.py` | Script | Finds exact verification/re-review commands and new `/review-bot` requests in top-level comments, inline threads, and submitted review bodies; the runner answers generic requests from pinned context after organization-membership checks |
 | Jira issue creation | `.opencode/agents/jira-ticket-creator.md`, `jira_create.py` | **AI** (content planner) + script (trusted creation) | Plans public issue content for an explicit Jira request or an authorized cross-repo follow-up, then a deterministic helper resolves the Vault-backed profile settings in-process, verifies the Team option and component, and creates or reuses the issue by an idempotency marker |
 | Model routing | `review_skills.py` + `dimensions.yaml` | Script | Resolves each pass's preference to its configured Terra, Luna, or package-upgrade worker in `review_plan` |
 | Review criteria | `skills/dimensional-review/SKILL.md` | **AI** (review-terra / review-luna / review-package-upgrades) | Multi-dimension review; package upgrades inspect official release notes and advisories |
@@ -90,7 +90,7 @@ start a model session.
 | Affected-area summary | `review_evidence.py` | Script | Adds concise bullets derived from pinned changed paths to each status review |
 | Risk label publisher | `review_risk_label.py` | Script | Rechecks PR SHAs, applies exactly one risk label, and removes conflicting risk labels |
 | Verified approval label | `review_approval_label.py` | Script | Clears `dev-bot-review-approved` before a new full review; synchronizes it after full review or verification only when the ledger is empty or every finding is addressed |
-| Review ledger transport | `review_ledger.py`, `review_queue.py`, `post_review.py` | Script | Embeds a public-safe ledger in the status review and restores it from GitHub before a model session |
+| Review ledger transport | Rehor `fabric-review-queue` preflight, `review_ledger.py`, `post_review.py` | Script | Embeds a public-safe ledger in the status review and restores it from GitHub before a model session |
 | Pending publication persistence | `persist_pending_publication.py` | Script | Reads the prepared body from disk, stores it through Bot Memory MCP, and verifies the exact body and revision in task state |
 | Inline publisher | `post_inline_comments.py` | Script | Posts or updates one anchored comment per confirmed finding on the current PR head, deduplicated by finding ID |
 | Finding thread resolver | `resolve_review_threads.py` | Script | Resolves only bot-authored finding threads whose addressed state was confirmed by the verifier and published in the status ledger |
@@ -163,7 +163,7 @@ the incorrect behavior reached by the scenario. The status summary stays
 compact and identical across formats. An independent verifier checks each skill's inline layout and
 attribution before publication.
 
-## The task queue: review_queue.py
+## The task queue: Rehor `fabric-review-queue` preflight
 
 Runs every cycle, before any AI session. For every repo in
 `project-repos.json`, it lists open PRs carrying `review_label` and classifies
@@ -260,8 +260,8 @@ Every task has three identity fields, always used together:
 
 - **`external_key`** — `task_key(repo, number)` =
   `review-only:github:<owner>/<repo>#<number>` (e.g.
-  `review-only:github:project-kessel/insights-rbac#42`). Built once in
-  `review_queue.py` and threaded through every subsequent `task_get`/
+  `review-only:github:project-kessel/insights-rbac#42`). Built once by the
+  Rehor preflight and threaded through every subsequent `task_get`/
   `task_update` call for that PR.
 - **`source_type`** — always `"github"` (this instance reviews GitHub PRs
   only; a GitLab MR would need an `"gitlab"` adapter, not built).
@@ -269,8 +269,8 @@ Every task has three identity fields, always used together:
 
 All three matter because bot-memory is **shared** across instances —
 `rbac-config` (the Jira sprint bot), `rbac-config-konflux`, and this review
-instance can all have tasks in the same memory server. `review_queue.py`'s
-`load_tasks()` filters strictly on
+instance can all have tasks in the same memory server. The Rehor preflight
+filters strictly on
 `source_type == "github" and external_key.startswith("review-only:github:")`
 — so even a task for the exact same PR number created by a different
 instance is invisible to this one. It includes archived records to keep their
@@ -754,4 +754,4 @@ bot_status_update(instance_id="fabric-access-review", state="idle",
 - `skills/dimensional-review/SKILL.md` (`../../skills/dimensional-review/SKILL.md`) — dimension catalog and the `rbac-config-review`-specific dispatch/output overrides
 - `skills/explanatory-answer/SKILL.md` (`../../skills/explanatory-answer/SKILL.md`) — general explanation guidance mapped to findings by this workflow
 - `../../review-context.yaml` — declared repo relationships and doc links
-- `../../../../../dev-bot/docs/presets/custom-preflight.md` — the `start`/`skip`/`error` preflight contract `01-review-queue.py` implements
+- `../../../../../dev-bot/packages/preflights/README.md` — the shared preflight contract used by Rehor's `fabric-review-queue`

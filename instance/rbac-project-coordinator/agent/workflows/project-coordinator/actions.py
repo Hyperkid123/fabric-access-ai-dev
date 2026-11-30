@@ -21,10 +21,13 @@ sys.path.insert(0, str(Path.cwd() / ".claude" / "skills"))
 sys.path.insert(0, str(Path.cwd() / "presets" / "shared" / "preflight"))
 
 from jira_mcp import jira_call, jira_cleanup  # noqa: E402
-from project_coordinator import (  # noqa: E402
+from coordinator_helpers import (  # noqa: E402
+    AGENT_READY_LABEL,
     COORD_STATES,
+    HUMAN_READY_LABEL,
     JQL_VALUE_RE,
     OWN_COMMENT_PREFIX,
+    NEEDS_INFO_LABEL,
     PHASE_RE,
     START_STATUSES,
     comments,
@@ -33,13 +36,16 @@ from project_coordinator import (  # noqa: E402
     fabric_setting,
     get_issue,
     implementation_children,
+    linked_issues,
     is_coordination_feedback,
     is_own_comment,
+    is_assigned,
     key_of,
     labels,
     load_project_repos,
     parent_key,
     current_planner_plan,
+    planner_receipt,
     search_all,
     is_complete,
     team_id,
@@ -62,14 +68,11 @@ TICKET_PROPOSALS_RE = re.compile(
 )
 COMMAND_HELP_FOOTER = """---
 **Actions:**
-- `COORDINATOR: approve` — approve the latest coordinator label proposal, then apply repository and phase labels and hand off eligible tickets. Added/removed tickets or changed plan inputs require a refreshed planner plan and new approval.
+- `COORDINATOR: approve all` — approve every change in the latest planner diff.
+- `COORDINATOR: approve D1,D2` — approve selected diff lines; approvals accumulate against the current plan.
 - `PLANNER: /coord plan` — draft or refresh the technical plan from project documentation and selected repository context. Add optional focus after the command.
 - `COORDINATOR: /coord status` — request a fresh project status.
-- `COORDINATOR: /coord create plan` — create all proposed tickets for work without existing Jira keys.
-- `COORDINATOR: /coord create phase:01` — create proposed tickets for one phase.
-- `COORDINATOR: /coord create P-1,P-3` — create selected proposed tickets.
-- Use ticket-creation requests only after the coordinator publishes a proposal list.
-- `COORDINATOR: /coord complete project` — confirm project completion after all planned tickets are complete.
+- `COORDINATOR: /coord complete` — after verification, move the Epic and control ticket to Release Pending.
 
 Start every control-ticket request with `PLANNER:` or `COORDINATOR:` on its first line."""
 
@@ -193,6 +196,115 @@ def set_labels(issue_key: str, new_labels: list[str]) -> None:
         raise RuntimeError(f"Label update not verified for {issue_key}")
 
 
+def ensure_block_link(blocked_key: str, blocker_key: str) -> bool:
+    """Create and verify the Jira Blocks link, with the blocker on inwardIssue."""
+    current = get_issue(blocked_key)
+    blockers, _ = linked_issues(current)
+    if blocker_key in blockers:
+        return False
+    call_write("jira_create_issue_link", {
+        "link_type": "Blocks",
+        "inward_issue_key": blocked_key,
+        "outward_issue_key": blocker_key,
+    })
+    updated_blockers, _ = linked_issues(get_issue(blocked_key))
+    if blocker_key not in updated_blockers:
+        raise RuntimeError(f"Jira dependency link {blocker_key} blocks {blocked_key} was not verified")
+    return True
+
+
+def write_definition_of_done(issue_key: str, plan_version: object, ticket: dict) -> bool:
+    """Persist approved completion and verification criteria on the Jira ticket."""
+    done = ticket.get("definition_of_done") or []
+    verification = ticket.get("verification") or []
+    if not done or not verification:
+        raise ValueError(f"{issue_key} is missing approved Definition of Done or verification steps")
+    marker = f"Coordinator plan v{plan_version}: Definition of Done"
+    issue = get_issue(issue_key)
+    if any(marker in comment_body(comment) for comment in comments(issue)):
+        return False
+    body = marker + "\n\n" + "\n".join(f"- {item}" for item in done)
+    body += "\n\nVerification\n" + "\n".join(f"- {item}" for item in verification)
+    call_write("jira_add_comment", {"issue_key": issue_key, "comment": body})
+    return True
+
+
+def update_planned_ticket(ticket_key: str, ticket: dict) -> bool:
+    """Apply an approved refinement to an existing ticket's title and scope."""
+    issue = get_issue(ticket_key)
+    summary = str(ticket.get("summary") or "").strip()
+    description = str(ticket.get("description") or "").strip()
+    if not summary or not description:
+        raise ValueError(f"{ticket_key} refinement needs a summary and description")
+    current_summary = str(value(issue, "summary") or "").strip()
+    current_description = str(value(issue, "description") or "").strip()
+    if current_summary == summary and current_description == description:
+        return False
+    call_write("jira_update_issue", {
+        "issue_key": ticket_key,
+        "fields": json.dumps({"summary": summary, "description": description}),
+    })
+    refreshed = get_issue(ticket_key)
+    if str(value(refreshed, "summary") or "").strip() != summary:
+        raise RuntimeError(f"Updated summary was not verified for {ticket_key}")
+    return True
+
+
+def remove_ticket_from_epic(ticket_key: str, expected_parent: str) -> bool:
+    """Remove an approved out-of-scope issue from the Epic without deleting it."""
+    issue = get_issue(ticket_key)
+    if parent_key(issue) != expected_parent:
+        return False
+    parent = get_issue(expected_parent)
+    parent_type = value(parent, "issuetype") or value(parent, "issue_type") or {}
+    parent_name = str(parent_type.get("name") or "").casefold() if isinstance(parent_type, dict) else str(parent_type).casefold()
+    field = "epicKey" if parent_name == "epic" else "parent"
+    call_write("jira_update_issue", {"issue_key": ticket_key, "fields": json.dumps({field: None})})
+    if parent_key(get_issue(ticket_key)) == expected_parent:
+        raise RuntimeError(f"Ticket {ticket_key} is still linked to Epic {expected_parent}")
+    return True
+
+
+def approved_diff_selection(control: dict, approval_comment_id: str, planner_plan: dict) -> tuple[set[str], set[str]]:
+    """Accumulate line approvals made after the current planner package."""
+    items = comments(control)
+    plan_positions = [
+        index for index, item in enumerate(items)
+        if str(item.get("id") or "") == str(planner_plan.get("comment_id") or "")
+    ]
+    approval_positions = [
+        index for index, item in enumerate(items)
+        if str(item.get("id") or "") == approval_comment_id
+    ]
+    if len(plan_positions) != 1 or len(approval_positions) != 1 or plan_positions[0] >= approval_positions[0]:
+        raise ValueError("Approval must follow the latest planner package")
+    diff_ids = {
+        str(item.get("id")) for item in planner_plan.get("diff", [])
+        if isinstance(item, dict) and re.fullmatch(r"D[1-9][0-9]*", str(item.get("id") or ""))
+    }
+    approvals = set()
+    approval_re = re.compile(r"^COORDINATOR:\s*approve(?:\s+(all|D[1-9][0-9]*(?:,D[1-9][0-9]*)*))?\s*$", re.IGNORECASE)
+    for item in items[plan_positions[0] + 1:approval_positions[0] + 1]:
+        if not is_coordination_feedback(item):
+            continue
+        lines = comment_body(item).strip().splitlines()
+        if not lines:
+            continue
+        match = approval_re.fullmatch(lines[0].strip())
+        if not match:
+            continue
+        selection = match[1]
+        if not selection or selection.casefold() == "all":
+            approvals.update(diff_ids)
+        else:
+            chosen = {value.strip().upper() for value in selection.split(",")}
+            unknown = chosen - diff_ids
+            if unknown:
+                raise ValueError("Approval references unknown diff IDs: " + ", ".join(sorted(unknown)))
+            approvals.update(chosen)
+    return approvals, diff_ids - approvals
+
+
 def set_state(
     request: dict,
     config: tuple[str, str, str],
@@ -225,16 +337,53 @@ def set_state(
         comment_id = str(request.get("request_comment_id") or "")
         if not comment_id:
             raise ValueError("Completion requires an explicit control comment ID")
-        request_comment(control, comment_id, r"^\s*COORDINATOR:\s*/coord\s+complete\s+project\s*$")
+        request_comment(control, comment_id, r"^\s*COORDINATOR:\s*/coord\s+complete(?:\s+project)?\s*$")
         children, assessment = fresh_assessment(control, config)
         if assessment["gaps"] or any(not is_complete(child) for child in children):
             raise ValueError("In-scope implementation tickets are not all complete")
+        transition_to_release_pending(parent_key(control))
+        transition_to_release_pending(key_of(control))
     current = labels(control)
     updated = [label for label in current if label not in STATES]
     updated.append(state)
     if set(updated) != set(current):
         set_labels(key_of(control), updated)
     return {"control_key": key_of(control), "state": state}
+
+
+def transition_to_release_pending(issue_key: str) -> bool:
+    """Transition a verified parent/control issue into Release Pending."""
+    issue = get_issue(issue_key)
+    current = value(issue, "status") or {}
+    current_name = str(current.get("name") or "") if isinstance(current, dict) else str(current)
+    if current_name.casefold() == "release pending":
+        return False
+    result = jira_call("jira_get_transitions", {"issue_key": issue_key})
+    if not isinstance(result, dict) or result.get("isError") or result.get("success") is False:
+        raise RuntimeError(f"Could not read transitions for {issue_key}")
+    transitions = result.get("transitions")
+    if not isinstance(transitions, list):
+        nested = result.get("data")
+        transitions = nested.get("transitions") if isinstance(nested, dict) else None
+    if not isinstance(transitions, list):
+        raise RuntimeError(f"Jira returned no transitions for {issue_key}")
+    target = next((
+        item for item in transitions
+        if isinstance(item, dict)
+        and str((item.get("to") or {}).get("name") or "").casefold() == "release pending"
+    ), None)
+    if target is None:
+        raise ValueError(f"{issue_key} has no transition to Release Pending")
+    transition_id = str(target.get("id") or "")
+    if not transition_id:
+        raise ValueError(f"Release Pending transition has no id for {issue_key}")
+    call_write("jira_transition_issue", {"issue_key": issue_key, "transition_id": transition_id})
+    refreshed = get_issue(issue_key)
+    status = value(refreshed, "status") or {}
+    name = str(status.get("name") or "") if isinstance(status, dict) else str(status)
+    if name.casefold() != "release pending":
+        raise RuntimeError(f"Release Pending transition was not verified for {issue_key}")
+    return True
 
 
 def fresh_assessment(control: dict, config: tuple[str, str, str]) -> tuple[list[dict], dict]:
@@ -258,6 +407,54 @@ def fresh_assessment(control: dict, config: tuple[str, str, str]) -> tuple[list[
     return children, assessment
 
 
+def sync_needs_info(request: dict, config: tuple[str, str, str]) -> dict:
+    """Mirror the latest planner's unanswered ticket questions into Jira labels."""
+    control = checked_control(request["control_key"], config)
+    children, _ = fresh_assessment(control, config)
+    planner_plan = current_planner_plan(control, children, config[1], set(load_project_repos()))
+    if not planner_plan["current"]:
+        raise ValueError("A current planner plan is required before syncing clarification labels")
+    question_targets = {
+        str(ticket_id)
+        for question in planner_plan.get("questions", [])
+        if isinstance(question, dict)
+        for ticket_id in question.get("ticket_ids", [])
+        if isinstance(ticket_id, str)
+    }
+    questioned_criteria = {
+        str(question.get("criterion_id"))
+        for question in planner_plan.get("questions", [])
+        if isinstance(question, dict) and question.get("criterion_id")
+    }
+    question_targets.update(
+        str(ticket.get("id"))
+        for ticket in planner_plan.get("tickets", [])
+        if isinstance(ticket, dict)
+        and questioned_criteria.intersection(ticket.get("criterion_ids") or [])
+    )
+    # Only existing same-Team Epic children can carry this Jira label. P-N
+    # proposals remain in the question package until clarification is resolved.
+    needs_info = question_targets & {key_of(child) for child in children}
+    updated = []
+    for child in children:
+        ticket_key = key_of(child)
+        existing = set(labels(child))
+        next_labels = set(existing)
+        if ticket_key in needs_info:
+            next_labels.add(NEEDS_INFO_LABEL)
+        else:
+            next_labels.discard(NEEDS_INFO_LABEL)
+        if next_labels != existing:
+            set_labels(ticket_key, sorted(next_labels))
+            updated.append(ticket_key)
+    return {
+        "control_key": key_of(control),
+        "label": NEEDS_INFO_LABEL,
+        "tickets_needing_info": sorted(needs_info),
+        "updated_tickets": updated,
+    }
+
+
 def handoff(
     request: dict,
     config: tuple[str, str, str],
@@ -275,6 +472,8 @@ def handoff(
     planner_plan = current_planner_plan(control, children, team_field_id, set(load_project_repos()))
     if not planner_plan["current"]:
         raise ValueError("A current PLANNER plan is required before implementation handoff")
+    if planner_plan.get("questions"):
+        raise ValueError("Blocking planner questions must be resolved before implementation handoff")
     if not approved_plan:
         expected_snapshot_hash = request.get("approved_plan_snapshot_hash")
         actual_snapshot_hash = ticket_plan_digest(
@@ -505,6 +704,10 @@ def published_plan_revision(control: dict, approval_comment_id: str) -> dict | N
     if len(approval_indexes) != 1:
         raise ValueError("Setup approval comment not found or ambiguous")
     approval_index = approval_indexes[0]
+    if any(planner_receipt(item) for item in items[:approval_index]):
+        # Planner YAML packages use diff-ID approval; an older coordinator
+        # proposal must not intercept approval of a newer planner package.
+        return None
     revision = None
     for index, item in enumerate(items[:approval_index]):
         if not is_own_comment(item):
@@ -544,10 +747,100 @@ def approve_setup(request: dict, config: tuple[str, str, str]) -> dict:
         if request.get("proposal") is not None:
             raise ValueError("Plan revision approval must use the published proposal")
         proposal = revision_proposal
-    else:
+        direct_plan_approval = False
+    elif request.get("proposal") is not None:
         proposal = setup_proposal(control, comment_id, request.get("proposal"))
+        direct_plan_approval = False
+    else:
+        request_comment(control, comment_id, SETUP_APPROVAL_RE.pattern)
+        proposal = {}
+        direct_plan_approval = True
 
     repo_names = set(load_project_repos())
+    parent = parent_key(control)
+    siblings = search_all(f'parent = "{parent}" ORDER BY key ASC')
+    children = implementation_children(siblings, control, team_field_id)
+    planner_plan = current_planner_plan(control, children, team_field_id, repo_names)
+    if not planner_plan["current"]:
+        raise ValueError("No current PLANNER technical plan covers the current Jira tickets")
+    if planner_plan.get("questions"):
+        raise ValueError("Blocking planner questions must be answered and incorporated in a new plan before approval")
+    approved_diff_ids, remaining_diff_ids = approved_diff_selection(control, comment_id, planner_plan)
+    if remaining_diff_ids:
+        return {
+            "control_key": key_of(control),
+            "planner_comment_id": planner_plan["comment_id"],
+            "approved_diff_ids": sorted(approved_diff_ids),
+            "remaining_diff_ids": sorted(remaining_diff_ids),
+            "plan_applied": False,
+            "next_action": "wait_for_remaining_diff_approval",
+        }
+    if direct_plan_approval:
+        parent_issue = get_issue(parent)
+        for planned in planner_plan.get("tickets", []):
+            if not isinstance(planned, dict):
+                continue
+            proposal_id = str(planned.get("id") or "")
+            action = planned.get("action")
+            if re.fullmatch(r"P-[1-9][0-9]*", proposal_id):
+                if action != "create":
+                    raise ValueError(f"New planned ticket {proposal_id} must use action create")
+                routing = planned.get("routing") or {}
+                assignment = planner_plan["assignments"].get(proposal_id)
+                if not isinstance(assignment, dict) or not isinstance(routing, dict):
+                    raise ValueError(f"Planner proposal {proposal_id} is missing routing data")
+                create_from_proposal(
+                    control,
+                    {
+                        "id": proposal_id,
+                        "summary": planned.get("summary"),
+                        "description": planned.get("description"),
+                        "phase": assignment.get("phase"),
+                        "repository": routing.get("repository"),
+                        "lane": routing.get("lane"),
+                        "definition_of_done": planned.get("definition_of_done", []),
+                        "verification": planned.get("verification", []),
+                        "dependencies": planned.get("dependencies", []),
+                        "parent_id": planned.get("parent_id"),
+                    },
+                    str(planner_plan["comment_id"]),
+                    comment_id,
+                    config,
+                    siblings=siblings,
+                    parent_issue=parent_issue,
+                )
+            elif action in {"refine", "split"}:
+                update_planned_ticket(proposal_id, planned)
+            elif action == "remove_from_epic":
+                remove_ticket_from_epic(proposal_id, parent)
+        control = get_issue(key_of(control))
+        siblings = search_all(f'parent = "{parent}" ORDER BY key ASC')
+        children = implementation_children(siblings, control, team_field_id)
+        planner_plan = current_planner_plan(control, children, team_field_id, repo_names)
+        if not planner_plan["current"]:
+            raise ValueError("The planner plan no longer matches Jira after its approved ticket creation")
+        if any(question for question in planner_plan.get("questions", [])):
+            raise ValueError("Blocking planner questions remain after ticket creation")
+        phase_by_ticket = {
+            key: assignment["phase"] for key, assignment in planner_plan["assignments"].items()
+            if key in {key_of(item) for item in children}
+        }
+        repo_by_ticket = {
+            key: assignment["repository"] for key, assignment in planner_plan["assignments"].items()
+            if key in {key_of(item) for item in children}
+        }
+        proposal = {
+            "phase_assignments": {
+                phase: [key for key, assigned_phase in phase_by_ticket.items() if assigned_phase == phase]
+                for phase in sorted(set(phase_by_ticket.values()))
+            },
+            "ticket_repositories": repo_by_ticket,
+            "planner_comment_id": planner_plan["comment_id"],
+            "planner_input_snapshot_hash": planner_plan["input_snapshot_hash"],
+            "ticket_snapshot_hash": ticket_plan_digest(
+                ticket_plan_snapshot(children, team_field_id, implementation_label)
+            ),
+        }
     assignments = proposal.get("phase_assignments")
     if not isinstance(assignments, dict):
         raise ValueError("Setup proposal must include phase_assignments")
@@ -564,8 +857,6 @@ def approve_setup(request: dict, config: tuple[str, str, str]) -> dict:
     if not phase_by_ticket or "phase:01" not in assignments:
         raise ValueError("Setup proposal must assign at least one phase:01 ticket")
     parent = parent_key(control)
-    siblings = search_all(f'parent = "{parent}" ORDER BY key ASC')
-    children = implementation_children(siblings, control, team_field_id)
     control_label = config[0]
     if any(control_label in labels(item) for item in children):
         raise ValueError("Parent has multiple same-Team control tickets")
@@ -586,6 +877,8 @@ def approve_setup(request: dict, config: tuple[str, str, str]) -> dict:
     planner_plan = current_planner_plan(control, children, team_field_id, repo_names)
     if not planner_plan["current"]:
         raise ValueError("No current PLANNER technical plan covers every same-Team implementation ticket")
+    if planner_plan.get("questions"):
+        raise ValueError("Blocking planner questions must be answered and incorporated in a new plan before approval")
     if (proposal.get("planner_comment_id") != planner_plan["comment_id"]
             or proposal.get("planner_input_snapshot_hash") != planner_plan["input_snapshot_hash"]):
         raise ValueError("Setup proposal does not reference the latest current PLANNER plan")
@@ -640,13 +933,23 @@ def approve_setup(request: dict, config: tuple[str, str, str]) -> dict:
         existing_phases = {label for label in existing if PHASE_RE.fullmatch(label)}
         existing_repositories = {label[5:] for label in existing if label.startswith("repo:")}
         selected_repository = repo_by_ticket[ticket_key]
+        lane = planner_plan["assignments"].get(ticket_key, {}).get("lane", "agent")
+        if lane not in {"agent", "human"}:
+            raise ValueError(f"{ticket_key} has an invalid approved lane")
+        if lane == "agent" and team_id(child, team_field_id) and is_assigned(value(child, "assignee")):
+            raise ValueError(f"{ticket_key} is assigned to a person and must stay in the human lane")
         if existing_phases - {phase} or existing_repositories - {selected_repository}:
             status = value(child, "status") or {}
             status = str(status.get("name", "") if isinstance(status, dict) else status).lower()
             if implementation_label in existing or status not in START_STATUSES:
                 raise ValueError(f"Cannot change phase or repository for handed-off or started ticket {ticket_key}")
         updated = [label for label in existing if not PHASE_RE.fullmatch(label) and not label.startswith("repo:")]
-        updated.extend([phase, f"repo:{selected_repository}"])
+        updated = [label for label in updated if label not in {AGENT_READY_LABEL, HUMAN_READY_LABEL}]
+        updated.extend([
+            phase,
+            f"repo:{selected_repository}",
+            AGENT_READY_LABEL if lane == "agent" else HUMAN_READY_LABEL,
+        ])
         phase_updates[ticket_key] = updated
 
     selected_repositories = sorted(set(repo_by_ticket.values()))
@@ -662,6 +965,30 @@ def approve_setup(request: dict, config: tuple[str, str, str]) -> dict:
         if set(updated) != set(labels(fresh_children[ticket_key])):
             set_labels(ticket_key, updated)
             updated_phases.append(ticket_key)
+    dependency_links_created: list[dict[str, str]] = []
+    current_keys = {key_of(item) for item in fresh_children.values()}
+    for blocked_key, assignment in planner_plan["assignments"].items():
+        if blocked_key not in current_keys:
+            continue
+        for blocker_key in assignment.get("dependencies", []):
+            if blocker_key not in current_keys:
+                continue
+            if ensure_block_link(blocked_key, blocker_key):
+                dependency_links_created.append({"blocked": blocked_key, "blocker": blocker_key})
+    plan_ticket_to_issue = {
+        label.removeprefix("plan-ticket:"): key_of(issue)
+        for issue in fresh_children.values()
+        for label in labels(issue)
+        if label.startswith("plan-ticket:")
+    }
+    definitions_written: list[str] = []
+    for planned_ticket in planner_plan.get("tickets", []):
+        if not isinstance(planned_ticket, dict):
+            continue
+        plan_id = str(planned_ticket.get("id") or "")
+        ticket_key = plan_ticket_to_issue.get(plan_id, plan_id)
+        if ticket_key in current_keys and write_definition_of_done(ticket_key, planner_plan.get("plan_version"), planned_ticket):
+            definitions_written.append(ticket_key)
     refreshed_control = get_issue(key_of(control))
     assessed_children, assessment = fresh_assessment(refreshed_control, config)
     children_by_key = {key_of(child): child for child in assessed_children}
@@ -703,6 +1030,8 @@ def approve_setup(request: dict, config: tuple[str, str, str]) -> dict:
         "repositories": selected_repositories,
         "control_repo_labels_added": control_repo_labels_added,
         "phase_labels_updated": updated_phases,
+        "dependency_links_created": dependency_links_created,
+        "definitions_of_done_written": definitions_written,
         "approval_comment_id": comment_id,
         "handed_off": handed_off,
         "already_released": already_released,
@@ -710,6 +1039,7 @@ def approve_setup(request: dict, config: tuple[str, str, str]) -> dict:
         "handoff_blockers": assessment["gaps"],
         "blocked_tickets": assessment["blocked_tickets"],
         "waiting": assessment["waiting"],
+        "human_ready": assessment.get("human_ready", []),
         "plan_snapshot": ticket_plan_snapshot(
             final_children, team_field_id, implementation_label
         ),
@@ -901,6 +1231,9 @@ def create_from_proposal(
     description = str(proposal["description"])
     phase = str(proposal["phase"])
     repository = str(proposal.get("repository") or "")
+    lane = str(proposal.get("lane") or "agent")
+    if lane not in {"agent", "human"}:
+        raise ValueError(f"{proposal_id} lane must be agent or human")
     issue_labels = [phase]
     if repository:
         allowed_repositories = {
@@ -911,6 +1244,19 @@ def create_from_proposal(
             raise ValueError(f"{proposal_id} repository {repository} is not allowed on the control ticket")
         repository_handoff_labels([repository], implementation_label)
         issue_labels.append(f"repo:{repository}")
+    issue_labels.extend([
+        AGENT_READY_LABEL if lane == "agent" else HUMAN_READY_LABEL,
+        f"plan-ticket:{proposal_id}",
+    ])
+    done = proposal.get("definition_of_done")
+    verification = proposal.get("verification")
+    parent_id = proposal.get("parent_id")
+    if isinstance(parent_id, str) and parent_id:
+        description += f"\n\nParent work item: {parent_id}"
+    if isinstance(done, list) and done:
+        description += "\n\nDefinition of Done\n" + "\n".join(f"- {item}" for item in done)
+    if isinstance(verification, list) and verification:
+        description += "\n\nVerification\n" + "\n".join(f"- {item}" for item in verification)
     marker = (
         f"Coordinator proposal: {key_of(control)}#{source_comment_id} {proposal_id}"
         if source_comment_id.isdigit()
@@ -920,7 +1266,7 @@ def create_from_proposal(
     if existing:
         issue = checked_child(control, key_of(existing[0]), team_field_id)
         if any(label not in labels(issue) for label in issue_labels):
-            raise ValueError(f"Previously created {proposal_id} is missing its phase or repository label")
+            raise ValueError(f"Previously created {proposal_id} is missing its plan labels")
         return {"proposal_id": proposal_id, "ticket_key": key_of(issue), "created": False}
     child_type, additional = creation_fields(
         control, team_field_id, issue_labels, parent_issue=parent_issue,
@@ -1089,6 +1435,8 @@ def dispatch(request: dict) -> dict:
         return handoff(request, config)
     if action == "label-review-prs":
         return label_review_prs(request, config)
+    if action == "sync-needs-info":
+        return sync_needs_info(request, config)
     if action == "create-ticket":
         return create_ticket(request, config)
     if action == "create-tickets":
