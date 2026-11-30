@@ -2,9 +2,6 @@ name: project-coordinator
 type: workflow
 description: Coordinate same-Team Jira work beneath a parent issue through one control ticket
 
-preflight:
-  - 01-project-state.py
-
 provides:
   claude_md: CLAUDE.md
 

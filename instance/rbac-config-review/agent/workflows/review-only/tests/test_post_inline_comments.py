@@ -5,7 +5,7 @@ import sys
 from pathlib import Path
 from subprocess import CompletedProcess
 
-WORKFLOW_DIR = Path(__file__).resolve().parents[2]
+WORKFLOW_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(WORKFLOW_DIR))
 
 import post_inline_comments as publisher  # noqa: E402

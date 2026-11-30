@@ -350,9 +350,11 @@ def build_context(
     manifest = {
         "control_key": request["control_key"],
         "comment_id": request["comment_id"],
+        "plan_version": request["plan_version"],
         "control": request["control"],
         "parent": request["parent"],
         "implementation_tickets": request["implementation_tickets"],
+        "ticket_snapshot": request["ticket_snapshot"],
         "ticket_snapshot_hash": request["ticket_snapshot_hash"],
         "available_repositories": request["available_repositories"],
         "focus": request["focus"],

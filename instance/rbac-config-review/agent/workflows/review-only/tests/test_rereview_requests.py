@@ -8,7 +8,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
-WORKFLOW_DIR = Path(__file__).resolve().parents[2]
+WORKFLOW_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(WORKFLOW_DIR))
 
 import rereview_requests as requests  # noqa: E402

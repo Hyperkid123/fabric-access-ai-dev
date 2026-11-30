@@ -3,6 +3,9 @@ source: scheduled
 runtime: opencode
 provider: rehor-openai
 model: gpt-6.1-terra
+preflights:
+  - gh-pr-status
+  - fabric-konflux-bot-prs
 envs:
   - node          # nvm + Node.js
   - go            # goenv + Go

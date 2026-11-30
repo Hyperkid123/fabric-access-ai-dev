@@ -24,9 +24,9 @@ env:
 # preflight render and the sandbox launch is detected and the launch is
 # refused rather than silently mixing values. The public BOT_ literals
 # above remain the legacy-deployment source only: non-dispatcher runs and
-# the legacy Python preflight keep reading them, while the coordinator
-# scripts require these FABRIC_ names in the sandbox (missing blocks the
-# run) and fall back to BOT_ only in legacy deployments.
+# the planner/actions use them outside the sandbox, while coordinator and
+# planner scripts require these FABRIC_ names in the sandbox (missing blocks
+# the run) and fall back to BOT_ only in legacy deployments.
 sandbox:
   env:
     FABRIC_JIRA_PROJECT: "${{ secret('fabric-access-rehor', 'bot-jira-project') }}"

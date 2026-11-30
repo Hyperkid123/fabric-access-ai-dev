@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path.cwd() / "presets" / "shared" / "preflight"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "project-coordinator"))
 from actions import COMMAND_HELP_FOOTER  # noqa: E402
 from jira_mcp import jira_call, jira_cleanup  # noqa: E402
-from project_coordinator import (  # noqa: E402
+from coordinator_helpers import (  # noqa: E402
     PLANNER_RECEIPT,
     comments,
     fabric_setting,
@@ -25,7 +25,6 @@ from project_coordinator import (  # noqa: E402
     parent_key,
     planner_focus,
     planner_receipt,
-    planner_request_path,
     implementation_children,
     linked_issues,
     planner_ticket_snapshot,
@@ -34,6 +33,7 @@ from project_coordinator import (  # noqa: E402
     ticket_plan_digest,
     value,
 )
+from plan_contract import compatibility_assignments, load_plan, render_approval_sections, validate_plan  # noqa: E402
 
 COMMENT_LIMIT = 100
 REVIEW_AGENT = Path(__file__).resolve().parents[4] / "rbac-config-review" / "agent"
@@ -41,45 +41,7 @@ PARENT_KEY_RE = re.compile(r"[A-Z][A-Z0-9_]*-[1-9][0-9]*")
 
 
 def in_sandbox() -> bool:
-    """The private sandbox marks itself so subprocess helpers can tell."""
     return os.environ.get("REHOR_INPUT_SOURCE", "").strip() == "sandbox"
-
-
-def request_settings(control_key: str, comment_id: str, preflight_parent: str | None) -> dict:
-    """Read the preflight handoff settings for one planner request.
-
-    Legacy preflights write data/planner-requests/<control>-<comment>.json
-    before the agent starts; outside the sandbox that file stays the only
-    source and the extra parent argument is rejected. The dispatcher
-    preflight cannot write into the sandbox, so a sandbox build carries the
-    preflight's parent_key and derives the remaining settings in memory from
-    configured environment names only; current_request then revalidates
-    request eligibility against live Jira.
-    """
-    # Validates the control key and comment ID with the shared contract; the
-    # sandbox path uses the result only for that check and never touches the
-    # file itself.
-    path = planner_request_path(control_key, comment_id)
-    if in_sandbox():
-        if preflight_parent is None:
-            raise RuntimeError(
-                f"{control_key}: sandbox planner builds must pass the preflight parent_key "
-                "as the third build argument"
-            )
-        if not PARENT_KEY_RE.fullmatch(preflight_parent):
-            raise ValueError("Invalid parent issue key for the planner handoff")
-        control_label = os.environ.get("BOT_LABEL", "").strip()
-        if not control_label:
-            raise RuntimeError("BOT_LABEL is required to build planner request settings")
-        return {
-            "control_label": control_label,
-            "parent_key": preflight_parent,
-            "docs_base": os.getenv("BOT_PLANNER_DOCS_BASE_URL", "").strip(),
-            "docs_glob": os.getenv("BOT_PLANNER_DOCS_GLOB", "").strip() or "*.md",
-        }
-    if preflight_parent is not None:
-        raise RuntimeError("The parent_key build argument is only valid in the sandbox")
-    return json.loads(path.read_text(encoding="utf-8"))
 
 
 def plain_text(value: object) -> str:
@@ -125,6 +87,14 @@ def get_issue(key: str, *, comments: bool = False, fields: str = "*all") -> dict
 
 
 def issue_context(issue: dict) -> dict:
+    assignee = value(issue, "assignee") or {}
+    assignee_id = ""
+    if isinstance(assignee, dict):
+        assignee_id = str(assignee.get("accountId") or assignee.get("name") or assignee.get("key") or "")
+    elif isinstance(assignee, str):
+        assignee_id = assignee.strip()
+    priority = value(issue, "priority") or {}
+    issue_type = value(issue, "issuetype") or value(issue, "issue_type") or {}
     return {
         "key": key_of(issue),
         "summary": plain_text(value(issue, "summary")),
@@ -135,6 +105,9 @@ def issue_context(issue: dict) -> dict:
         }),
         "labels": sorted(label for label in labels(issue) if isinstance(label, str)),
         "status": status_name(issue),
+        "assignee": assignee_id,
+        "priority": str(priority.get("name") or priority.get("id") or "") if isinstance(priority, dict) else str(priority),
+        "issue_type": str(issue_type.get("name") or "") if isinstance(issue_type, dict) else str(issue_type),
         "blockers": sorted(linked_issues(issue)[0]),
         "related": sorted(linked_issues(issue)[1]),
     }
@@ -145,11 +118,28 @@ def load_jira_document(key: str) -> dict:
     return {**issue_context(issue), "url": issue.get("url")}
 
 
-def current_request(control_key: str, comment_id: str, preflight_parent: str | None = None) -> dict:
-    settings = request_settings(control_key, comment_id, preflight_parent)
+def current_request(
+    control_key: str,
+    comment_id: str,
+    expected_parent: str | None = None,
+) -> dict:
+    if in_sandbox():
+        if expected_parent is None:
+            raise RuntimeError(
+                f"{control_key}: sandbox planner builds must pass the preflight parent_key"
+            )
+        if not PARENT_KEY_RE.fullmatch(expected_parent):
+            raise ValueError("Invalid parent issue key for the planner handoff")
     control = get_issue(control_key, comments=True)
     parent = parent_key(control)
-    if settings["control_label"] not in labels(control) or not parent or settings["parent_key"] != parent:
+    control_label = os.getenv("BOT_LABEL", "").strip()
+    recorded_parent = expected_parent
+    if (
+        not control_label
+        or control_label not in labels(control)
+        or not parent
+        or (recorded_parent and recorded_parent != parent)
+    ):
         raise RuntimeError(f"{control_key}: the control label or parent changed after preflight")
     items = comments(control)
     matched = [item for item in items if str(item.get("id") or "") == comment_id]
@@ -158,80 +148,96 @@ def current_request(control_key: str, comment_id: str, preflight_parent: str | N
         raise RuntimeError(f"{control_key}: planner command comment was removed or changed")
     if any(planner_receipt(item) == comment_id for item in items):
         raise RuntimeError(f"{control_key}: that planner command already has a published plan")
+    plan_version = 1 + sum(1 for item in items if planner_receipt(item))
     parent_issue = get_issue(parent, fields="summary,description,labels,priority,issuetype,issuelinks")
     parent_context = issue_context(parent_issue)
     control_context = issue_context(control)
-    if in_sandbox():
-        team_field_id = fabric_setting("TEAM_FIELD_ID")
-        if not re.fullmatch(r"customfield_\d+", team_field_id):
-            raise ValueError("FABRIC_TEAM_FIELD_ID must be a customfield_ number")
-    else:
-        # Legacy parity: always the BOT_ name, even when a FABRIC_ alias is
-        # present; a malformed value keeps the historical silent skip.
-        team_field_id = os.getenv("BOT_TEAM_FIELD_ID", "")
+    team_field_id = fabric_setting("TEAM_FIELD_ID")
+    if in_sandbox() and not re.fullmatch(r"customfield_\d+", team_field_id):
+        raise ValueError("FABRIC_TEAM_FIELD_ID must be a customfield_ number")
     implementation_tickets = []
     ticket_snapshot_hash = ""
+    ticket_snapshot = {}
     if re.fullmatch(r"customfield_\d+", team_field_id):
         siblings = search_all(f'parent = "{parent}" ORDER BY key ASC')
         children = implementation_children(siblings, control, team_field_id)
         implementation_tickets = [issue_context(item) for item in children]
-        ticket_snapshot_hash = ticket_plan_digest(planner_ticket_snapshot(children, team_field_id))
+        ticket_snapshot = planner_ticket_snapshot(children, team_field_id)
+        ticket_snapshot_hash = ticket_plan_digest(ticket_snapshot)
     repo_catalog = json.loads((REVIEW_AGENT / "project-repos.json").read_text(encoding="utf-8"))
     data = {
         "control_key": control_key,
         "comment_id": comment_id,
+        "plan_version": plan_version,
         "control": control_context,
         "parent": parent_context,
         "implementation_tickets": implementation_tickets,
+        "ticket_snapshot": ticket_snapshot,
         "ticket_snapshot_hash": ticket_snapshot_hash,
         "available_repositories": sorted(repo_catalog),
         "focus": focus,
-        "docs_base": settings["docs_base"],
-        "docs_glob": settings["docs_glob"],
+        "docs_base": os.getenv("BOT_PLANNER_DOCS_BASE_URL", "").strip(),
+        "docs_glob": os.getenv("BOT_PLANNER_DOCS_GLOB", "").strip() or "*.md",
         "warnings": [],
     }
     request_id = hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
     return {**data, "request_id": request_id}
 
 
+def validate_draft(manifest_path: Path, plan_path: Path) -> dict:
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    plan = load_plan(plan_path.read_text(encoding="utf-8"))
+    errors = validate_plan(plan, manifest)
+    return {"status": "valid" if not errors else "invalid", "errors": errors}
+
+
 def publish(manifest_path: Path) -> dict:
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    plan = ""
+    plan_data = None
     if manifest.get("context_available"):
-        plan = manifest_path.with_name("plan.md").read_text(encoding="utf-8").strip()
-        if not plan or len(plan) > 24_000:
-            raise ValueError("plan.md must contain between 1 and 24,000 characters")
-        assignments = re.search(r"```planner-coordination\s*(.*?)\s*```", plan, re.I | re.S)
-        expected_tickets = {item["key"] for item in manifest.get("implementation_tickets", [])}
-        if not assignments:
-            raise ValueError("plan.md must include a planner-coordination JSON block")
-        try:
-            structured = json.loads(assignments[1])
-        except json.JSONDecodeError as error:
-            raise ValueError("planner-coordination block must contain valid JSON") from error
-        ticket_assignments = structured.get("ticket_assignments") if isinstance(structured, dict) else None
-        if not isinstance(ticket_assignments, dict) or set(ticket_assignments) != expected_tickets:
-            raise ValueError("planner-coordination must assign every current same-Team implementation ticket exactly once")
-        if structured.get("input_snapshot_hash") != manifest.get("ticket_snapshot_hash"):
-            raise ValueError("planner-coordination input_snapshot_hash must match the supplied ticket snapshot")
-        available = set(manifest.get("available_repositories", []))
-        for key, assignment in ticket_assignments.items():
-            if (not isinstance(assignment, dict)
-                    or not re.fullmatch(r"phase:\d{2}", str(assignment.get("phase") or ""))
-                    or assignment.get("repository") not in available):
-                raise ValueError(f"planner-coordination has an invalid phase or repository for {key}")
+        plan_path = manifest_path.parent / f"plan.v{manifest.get('plan_version')}.yaml"
+        if not plan_path.is_file():
+            raise ValueError(f"save the versioned draft as {plan_path.name} beside the manifest")
+        plan_text = plan_path.read_text(encoding="utf-8")
+        if not plan_text.strip() or len(plan_text) > 24_000:
+            raise ValueError("plan.vN.yaml must contain between 1 and 24,000 characters")
+        plan_data = load_plan(plan_text)
+        errors = validate_plan(plan_data, manifest)
+        if errors:
+            raise ValueError("Plan validation failed: " + "; ".join(errors))
+        plan_body = render_approval_sections(plan_data)
+        current_keys = {item["key"] for item in manifest.get("implementation_tickets", [])}
+        plan_keys = {str(item.get("id") or "") for item in plan_data.get("tickets", [])}
+        assignments = compatibility_assignments(plan_data, plan_keys)
+        plan_body += "```planner-coordination\n" + json.dumps({
+            "input_snapshot_hash": manifest.get("ticket_snapshot_hash"),
+            "input_ticket_snapshot": manifest.get("ticket_snapshot", {}),
+            "ticket_assignments": {
+                key: {
+                    "phase": assignments[key]["phase"],
+                    "repository": assignments[key]["repository"],
+                    "lane": assignments[key]["lane"],
+                    "dependencies": item.get("dependencies", []),
+                    "criterion_ids": item.get("criterion_ids", []),
+                    "definition_of_done": item.get("definition_of_done", []),
+                    "touched_modules": item.get("touched_modules", []),
+                }
+                for item in plan_data.get("tickets", [])
+                for key in [str(item.get("id") or "")]
+                if key in assignments
+            },
+            "plan_version": plan_data.get("plan_version"),
+            "diff": plan_data.get("diff", []),
+            "questions": plan_data.get("questions", []),
+            "assumptions": plan_data.get("assumptions", []),
+            "tickets": plan_data.get("tickets", []),
+        }, sort_keys=True) + "\n```\n"
     control_key, comment_id = manifest["control_key"], manifest["comment_id"]
-    if in_sandbox():
-        # The sandbox handoff is file-free: rebuild the request from the
-        # manifest's parent key and the same trusted environment. The
-        # recomputed fingerprint below then catches any drift since the build.
-        manifest_parent = manifest.get("parent")
-        expected_parent = manifest_parent.get("key") if isinstance(manifest_parent, dict) else None
-        if not isinstance(expected_parent, str) or not expected_parent.strip():
-            raise ValueError(f"{control_key}: the manifest parent key is required to revalidate the request")
-        request = current_request(control_key, comment_id, expected_parent)
-    else:
-        request = current_request(control_key, comment_id)
+    manifest_parent = manifest.get("parent")
+    expected_parent = manifest.get("parent_key")
+    if not expected_parent and isinstance(manifest_parent, dict):
+        expected_parent = manifest_parent.get("key")
+    request = current_request(control_key, comment_id, expected_parent)
     if manifest["request_id"] != request["request_id"]:
         raise RuntimeError(f"{control_key}: the planner inputs changed after the plan was drafted")
     warnings = manifest["warnings"]
@@ -248,17 +254,15 @@ def publish(manifest_path: Path) -> dict:
         body = f"PLANNER: Planner update - Context required for {parent}\n\n{missing}\n"
         body += "The planner did not create a technical plan. Add project documentation to the control ticket or resolve the listed context gaps, then post `PLANNER: /coord plan` again."
     else:
-        body = f"PLANNER: Planner update - Technical plan for {parent}\n\n{plan}\n"
+        body = f"PLANNER: Planner update - Technical plan for {parent}\n\n{plan_body}\n"
     if warnings:
         body += "**Context gaps**\n\n" + "".join(f"- {warning}\n" for warning in warnings) + "\n"
     if manifest.get("context_available"):
         body += (
             "### Possible next steps\n"
-            "- Ask the coordinator to publish ticket proposals for plan work without Jira tickets.\n"
-            "- After the proposal list is published, use `COORDINATOR: /coord create plan` for all proposals without Jira keys, "
-            "`COORDINATOR: /coord create phase:01` for one phase, or "
-            "`COORDINATOR: /coord create P-1,P-3` for selected items.\n"
-            "- After ticket creation, request `PLANNER: /coord plan` again to assign the new Jira keys.\n\n"
+            "- Answer blocking questions and request `PLANNER: /coord plan` to publish the revised plan.\n"
+            "- Approve all proposed changes with `COORDINATOR: approve all`, or approve selected diff IDs with `COORDINATOR: approve D1,D2`.\n"
+            "- The coordinator writes approved changes to Jira and dispatches unblocked agent tickets.\n\n"
         )
     body += f"\n{COMMAND_HELP_FOOTER}\n\n{PLANNER_RECEIPT} {comment_id}"
     comment = call("jira_add_comment", {"issue_key": control_key, "comment": body})
@@ -271,12 +275,12 @@ def main() -> None:
     build = commands.add_parser("build")
     build.add_argument("control_key")
     build.add_argument("comment_id")
-    build.add_argument(
-        "parent_key", nargs="?",
-        help="preflight parent_key; required in the sandbox and rejected outside it",
-    )
+    build.add_argument("parent_key", nargs="?")
     post = commands.add_parser("publish")
     post.add_argument("manifest", type=Path)
+    check = commands.add_parser("validate")
+    check.add_argument("manifest", type=Path)
+    check.add_argument("plan", type=Path)
     args = parser.parse_args()
     try:
         if args.action == "build":
@@ -286,8 +290,13 @@ def main() -> None:
                 current_request(args.control_key, args.comment_id, args.parent_key),
                 load_jira_document=load_jira_document,
             )
-        else:
+        elif args.action == "publish":
             result = publish(args.manifest)
+        else:
+            result = validate_draft(args.manifest, args.plan)
+            if result["errors"]:
+                print(json.dumps(result))
+                raise SystemExit(2)
         print(json.dumps(result))
     except (OSError, RuntimeError, ValueError, KeyError) as exc:
         parser.exit(1, f"Planner: {exc}\n")
