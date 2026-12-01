@@ -61,7 +61,7 @@ def jira_author_id(comment: dict) -> str:
 
 
 @lru_cache(maxsize=1)
-def sandbox_jira_bot_id(endpoint: str) -> str:
+def authenticated_jira_bot_id(endpoint: str) -> str:
     from bot.sandbox_transport import mcp_headers, no_redirect_client
 
     route = urlsplit(endpoint)
@@ -82,30 +82,12 @@ def sandbox_jira_bot_id(endpoint: str) -> str:
 
 
 def coordinator_bot_id() -> str:
-    if os.getenv("REHOR_INPUT_SOURCE") == "sandbox":
-        return sandbox_jira_bot_id(os.getenv("JIRA_MCP_URL", "").rstrip("/"))
-    configured = os.getenv("BOT_COORDINATOR_JIRA_BOT_ID", "").strip()
-    if configured:
-        if not ACCOUNT_ID_RE.fullmatch(configured):
-            raise ValueError("Invalid BOT_COORDINATOR_JIRA_BOT_ID")
-        return configured
-    return ""
+    return authenticated_jira_bot_id(os.getenv("JIRA_MCP_URL", "").rstrip("/"))
 
 
 def is_bot_authored(comment: dict) -> bool:
     author = jira_author_id(comment)
     return bool(author and author == coordinator_bot_id())
-
-
-def is_authorized_approver(comment: dict) -> bool:
-    allowed = {
-        account.strip() for account in os.getenv("BOT_COORDINATOR_JIRA_APPROVER_IDS", "").split(",")
-        if account.strip()
-    }
-    if any(not ACCOUNT_ID_RE.fullmatch(account) for account in allowed):
-        raise ValueError("Invalid Jira account ID in BOT_COORDINATOR_JIRA_APPROVER_IDS")
-    author = jira_author_id(comment)
-    return bool(author and author in allowed and not is_bot_authored(comment))
 
 
 def load_project_repos() -> dict:
