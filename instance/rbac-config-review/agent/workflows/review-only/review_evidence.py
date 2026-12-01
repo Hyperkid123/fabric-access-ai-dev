@@ -89,6 +89,30 @@ def source_root(manifest: dict, repo: str, sha: str) -> Path:
     raise EvidenceError(f"Source is not pinned in this snapshot: {repo}@{sha}")
 
 
+def configured_document(ref: dict, manifest: dict) -> dict | None:
+    """Resolve a document citation only to the exact configured pinned file."""
+    return next((
+        doc for doc in manifest.get("docs", [])
+        if not doc.get("error")
+        and doc.get("repo") == ref["repo"]
+        and doc.get("sha") == ref["sha"]
+        and doc.get("file") == ref["file"]
+        and isinstance(doc.get("path"), str)
+    ), None)
+
+
+def is_related_code_ref(ref: dict, manifest: dict) -> bool:
+    """Cross-repository evidence must resolve to a configured code checkout."""
+    if configured_document(ref, manifest):
+        return False
+    return any(
+        related.get("repo") == ref["repo"]
+        and related.get("sha") == ref["sha"]
+        and isinstance(related.get("path"), str)
+        for related in manifest.get("related", [])
+    )
+
+
 def validate_ref(ref: object, manifest: dict) -> dict:
     if not isinstance(ref, dict):
         raise EvidenceError("Evidence reference must be an object")
@@ -99,16 +123,23 @@ def validate_ref(ref: object, manifest: dict) -> dict:
     if not isinstance(line, int) or isinstance(line, bool) or line < 1:
         raise EvidenceError("ref.line must be a positive integer")
     pr = manifest["pr"]
-    if repo == pr["repo"] and sha == pr["base_sha"]:
+    document = configured_document(ref, manifest)
+    if not document and repo == pr["repo"] and sha == pr["base_sha"]:
         removed = next((item for item in changed_lines(Path(pr["diff_path"]).read_text())
                         if item["side"] == "removed" and item["file"] == file and item["line"] == line), None)
         if removed is None:
             raise EvidenceError(f"Removed evidence line is not in the PR diff: {file}:{line}")
         return {"repo": repo, "sha": sha, "file": file, "line": line, "text": removed["text"]}
-    root = source_root(manifest, repo, sha).resolve()
-    path = (root / file).resolve()
-    if not path.is_relative_to(root) or not path.is_file():
-        raise EvidenceError(f"Evidence file is outside the pinned checkout: {repo}:{file}")
+    if document:
+        path = Path(document["path"]).resolve()
+        snapshot = Path(pr["diff_path"]).resolve().parent
+        if not path.is_relative_to(snapshot) or not path.is_file():
+            raise EvidenceError(f"Configured document snapshot is unavailable: {repo}:{file}")
+    else:
+        root = source_root(manifest, repo, sha).resolve()
+        path = (root / file).resolve()
+        if not path.is_relative_to(root) or not path.is_file():
+            raise EvidenceError(f"Evidence file is outside the pinned checkout: {repo}:{file}")
     try:
         selected = path.read_text().splitlines()[line - 1]
     except (UnicodeError, IndexError) as exc:
@@ -133,7 +164,7 @@ def validate_evidence(value: object, manifest: dict, field: str) -> dict:
             raise EvidenceError(f"Each {field} reference needs an id such as R1")
         validated_ref = validate_ref(ref, manifest)
         refs.append({**validated_ref, "id": ref["id"],
-                     "url": _ref_url(manifest["pr"], validated_ref)})
+                     "url": _ref_url(manifest, validated_ref)})
     ref_ids = {ref["id"] for ref in refs}
     cited_ids = set(re.findall(r"\[(R[1-9]\d*)\]", explanation))
     if not refs or len(ref_ids) != len(refs) or cited_ids != ref_ids:
@@ -368,7 +399,10 @@ def validate_findings(data: object, manifest: dict, impact: dict) -> list[dict]:
         location_ref["side"] = side
         evidence = validate_evidence(finding.get("evidence"), manifest, "finding.evidence")
         refs = evidence["refs"]
-        if category == "cross_repo" and not any(ref["repo"] != manifest["pr"]["repo"] for ref in refs):
+        if category == "cross_repo" and not any(
+            ref["repo"] != manifest["pr"]["repo"] and is_related_code_ref(ref, manifest)
+            for ref in finding["evidence"]["refs"]
+        ):
             raise EvidenceError("Cross-repository finding needs a related-repository code reference")
         validated.append({**finding, "severity": severity,
                           "expected_result": expected_result,
@@ -654,6 +688,10 @@ def validate_risk_assessment(data: object, manifest: dict,
         raise EvidenceError("Risk assessment does not match the current PR revision")
     if not stale:
         changed_files = {item["file"] for item in changed_lines(Path(pr["diff_path"]).read_text())}
+        for item in pr.get("file_inventory", []):
+            if isinstance(item, dict):
+                changed_files.update(path for path in item.get("paths", [])
+                                     if isinstance(path, str) and path)
         if any(path not in changed_files for path in files):
             raise EvidenceError("Risk evidence_files must name files changed in this PR")
     result = {
@@ -922,17 +960,21 @@ def apply_ledger_updates(ledger: list[dict], new_findings: list[dict],
     return updated
 
 
-def _ref_url(pr: dict, ref: dict) -> str:
+def _ref_url(manifest: dict, ref: dict) -> str:
+    pr = manifest["pr"]
+    if configured_document(ref, manifest):
+        return f"https://github.com/{ref['repo']}/blob/{ref['sha']}/{quote(ref['file'], safe='/')}#L{ref['line']}"
     if ref["repo"] == pr["repo"] and ref["sha"] == pr["base_sha"]:
         return f"https://github.com/{pr['repo']}/compare/{pr['base_sha']}...{pr['head_sha']}"
     return f"https://github.com/{ref['repo']}/blob/{ref['sha']}/{quote(ref['file'], safe='/')}#L{ref['line']}"
 
 
-def _ref_link(pr: dict, ref: dict) -> str:
+def _ref_link(manifest: dict, ref: dict) -> str:
+    pr = manifest["pr"]
     label = f"{ref['repo']}:{ref['file']}:{ref['line']}"
     if ref["repo"] == pr["repo"] and ref["sha"] == pr["base_sha"]:
         label += " (removed in PR diff)"
-    return f"[{label}]({_ref_url(pr, ref)})"
+    return f"[{label}]({_ref_url(manifest, ref)})"
 
 
 def link_evidence(explanation: str, refs: list[dict]) -> str:

@@ -29,17 +29,21 @@ its own status marker. Do not add a local path, a body, or ledger JSON to the
 preflight reference.
 
 Append `--pending` **only** for the existing publication retry path when the
-task has a `pending_publication` for this exact head/base. The CLI checks
-the exact saved prepared body, its revision, and counter. It will not reuse a
-tracked pending GitHub draft with a body, comments, or an older commit. This
-restores only the ledger, not the rest of the publication artifacts. If any
-required retry artifact is unavailable in this runner, stop and report it;
-do not rebuild those artifacts, run reviewers, or advance the counter.
+task has a `pending_publication` for this exact head/base. The CLI checks the
+exact saved prepared body, its revision, counter, digests, and sanitized
+artifacts. It will not reuse a tracked pending GitHub draft with a body,
+comments, or an older commit. It restores the prepared publication JSON,
+ledger, inline comments, risk assessment, context comments, and any finding
+comment links to a fresh local directory. If any required retry artifact is
+unavailable or mismatched, stop and report it; do not rebuild those artifacts,
+run reviewers, or advance the counter.
 
 On exit 0 the command prints one JSON object: `ledger_path` (absolute local
-file), `update_count` (integer), and `source` (`review` or `pending`). Use the
-path directly wherever the workflow calls for `work.ledger_path`, and use the
-returned count as `work.update_count`. Do not copy ledger JSON through the
-model or persist this path in task state. A nonzero exit or missing output
+file), `update_count` (integer), and `source` (`review` or `pending`). For a
+pending publication retry it also returns `publication_artifacts`, a mapping
+of artifact names to absolute local paths (nullable only for optional context
+comments or links), and `pending_state_path` for the restored local state file.
+Use those exact files for the retry. Do not copy artifact JSON through the
+model or persist local paths in task state. A nonzero exit or missing output
 artifact blocks the work item. Do not fall back to a fresh review or legacy
 task-local path. The helper does not write to GitHub or Bot Memory.

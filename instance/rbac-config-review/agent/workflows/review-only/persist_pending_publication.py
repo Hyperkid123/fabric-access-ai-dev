@@ -12,6 +12,14 @@ import sys
 from pathlib import Path
 
 from post_review import load_comment_links, resolve_finding_links
+from publication_artifacts import (
+    ARTIFACT_PATHS,
+    MAX_ARTIFACT_BYTES,
+    canonical,
+    collect_cycle_artifacts,
+    digest,
+)
+from public_comment_safety import ensure_public_content
 from review_ledger import decode_body
 
 
@@ -46,6 +54,11 @@ def persist(task_key: str, publication_path: Path, pending_state_path: Path,
         raise ValueError("Pending publication state must be a JSON object")
     if "publication_body" in state or "publication_json" in state:
         raise ValueError("Pending state must not copy publication content; the script reads it directly")
+    declared_publication = state.get("publication_json_path")
+    if not isinstance(declared_publication, str) or Path(declared_publication).resolve() != publication_path.resolve():
+        raise ValueError("Pending-state publication path must match the supplied publication file")
+    if not publication_path.resolve().is_relative_to(pending_state_path.parent.resolve()):
+        raise ValueError("Prepared publication must be inside the cycle directory")
 
     repo = state.get("repo")
     pr = state.get("pr")
@@ -76,12 +89,28 @@ def persist(task_key: str, publication_path: Path, pending_state_path: Path,
         raise ValueError("Prepared body ledger SHAs do not match pending state")
     if update_count != payload.get("update_count"):
         raise ValueError("Prepared body ledger count does not match pending state")
+    ensure_public_content(canonical(publication), "Pending publication JSON")
+    artifacts = collect_cycle_artifacts(state, pending_state_path, repo, pr, head, base)
+    combined_bytes = len(canonical(publication).encode("utf-8"))
+    combined_bytes += sum(
+        len(canonical(value).encode("utf-8"))
+        for value in artifacts["artifacts"].values() if value is not None
+    )
+    if combined_bytes > MAX_ARTIFACT_BYTES:
+        raise ValueError("Sanitized publication bundle exceeds the recovery size limit")
 
     publication["body"] = body
+    if (comment_links_path is not None
+            and artifacts["artifacts"].get("comment_links") != links):
+        raise ValueError("Pending comment-links path does not match the supplied links")
+    local_path_fields = set(ARTIFACT_PATHS.values()) | {"publication_json_path", "manifest_path"}
+    durable_state = {key: value for key, value in state.items() if key not in local_path_fields}
     pending = {
-        **state,
+        **durable_state,
         "publication_json": publication,
         "publication_body": body,
+        "publication_sha256": digest(publication),
+        "publication_artifacts": artifacts,
     }
 
     memory_call, memory_cleanup = resolve_memory_tools()
@@ -102,15 +131,34 @@ def persist(task_key: str, publication_path: Path, pending_state_path: Path,
             if not isinstance(existing, dict):
                 raise RuntimeError("Existing pending_publication is not an object")
             existing_body = existing.get("publication_body")
+            existing_publication = existing.get("publication_json")
             if (existing.get("head_sha") != head or existing.get("base_sha") != base
-                    or not isinstance(existing_body, str)):
+                    or not isinstance(existing_body, str) or not isinstance(existing_publication, dict)):
                 raise RuntimeError("A different or incomplete pending publication must be recovered first")
+            if existing.get("publication_sha256") != digest(existing_publication):
+                raise RuntimeError("Existing pending publication digest does not match its prepared JSON")
             existing_payload = decode_body(existing_body, repo, pr)
             if existing_payload != payload:
                 raise RuntimeError("Existing pending publication has a different review ledger")
             if existing_body != body:
                 if comment_links_path is None or resolve_finding_links(existing_body, links) != body:
                     raise RuntimeError("Pending body can only be refreshed with its matching inline-comment links")
+            existing_bundle = existing.get("publication_artifacts")
+            existing_artifacts = existing_bundle.get("artifacts") if isinstance(existing_bundle, dict) else None
+            new_artifacts = artifacts.get("artifacts")
+            if not isinstance(existing_artifacts, dict) or not isinstance(new_artifacts, dict):
+                raise RuntimeError("Existing pending publication has no recoverable artifact bundle")
+            stable_names = set(new_artifacts) - {"comment_links"}
+            if any(existing_artifacts.get(name) != new_artifacts.get(name) for name in stable_names):
+                raise RuntimeError("Pending publication artifacts changed after preparation")
+            old_publication = {key: value for key, value in existing_publication.items() if key != "body"}
+            new_publication = {key: value for key, value in publication.items() if key != "body"}
+            if old_publication != new_publication:
+                raise RuntimeError("Pending publication metadata changed after preparation")
+            old_links = existing_artifacts.get("comment_links")
+            new_links = new_artifacts.get("comment_links")
+            if old_links is not None and old_links != new_links:
+                raise RuntimeError("Pending inline-comment links changed after they were recorded")
 
         if existing != pending or current_metadata.get("publication_blocker") is not None:
             updated = memory_call("task_update", {

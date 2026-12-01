@@ -33,6 +33,7 @@ COMPLETE_STATUSES = frozenset({"done", "closed", "resolved", "release pending"})
 START_STATUSES = frozenset({"new", "backlog", "refinement", "to do"})
 UNASSIGNED_MARKERS = frozenset({"", "unassigned", "unassigned user"})
 PLANNER_COMMAND = re.compile(r"PLANNER:[ \t]*/coord[ \t]+plan(?:[ \t]+(.+))?", re.IGNORECASE)
+PLANNER_ANSWER = re.compile(r"PLANNER:[ \t]+answer[ \t]+(Q-[1-9][0-9]*):[ \t]*(.+)", re.IGNORECASE)
 PLANNER_HEADING = "PLANNER: Planner update - Technical plan"
 PLANNER_RECEIPT = "Planner request comment:"
 COORD_STATES = frozenset(
@@ -330,6 +331,22 @@ def planner_focus(comment: dict) -> str | None:
     return None
 
 
+def planner_question_answer(comment: dict) -> dict | None:
+    """Read one explicitly linked answer to a question from the prior plan."""
+    if is_own_comment(comment):
+        return None
+    lines = comment_body(comment).strip().splitlines()
+    if not lines:
+        return None
+    match = PLANNER_ANSWER.fullmatch(lines[0].strip())
+    if not match:
+        return None
+    answer = "\n".join([match[2], *lines[1:]]).strip()
+    if not answer:
+        return None
+    return {"question_id": match[1].upper(), "answer": answer}
+
+
 def planner_receipt(comment: dict) -> str | None:
     if not is_bot_authored(comment):
         return None
@@ -460,11 +477,15 @@ def summarize_child(issue: dict) -> dict:
         "key": key_of(issue),
         "summary": value(issue, "summary") or "",
         "status": status_name(issue),
+        "status_updated": str(
+            value(issue, "statuscategorychangedate") or value(issue, "updated") or ""
+        ),
         "phase_labels": sorted(label for label in issue_labels if PHASE_RE.fullmatch(label)),
         "repo_labels": sorted(label for label in issue_labels if label.startswith("repo:")),
         "implementation_labeled": False,  # filled by build_snapshot
         "blockers": sorted(blockers),
         "assignee": is_assigned(assignee),
+        "assignee_id": assignee_identity(assignee),
         "description": str(value(issue, "description") or "")[:2000],
     }
 
@@ -722,6 +743,8 @@ def current_planner_plan(
             "plan_version": proposal.get("plan_version"),
             "diff": proposal.get("diff") if isinstance(proposal.get("diff"), list) else [],
             "questions": proposal.get("questions") if isinstance(proposal.get("questions"), list) else [],
+            "question_resolutions": proposal.get("question_resolutions")
+            if isinstance(proposal.get("question_resolutions"), list) else [],
             "assumptions": proposal.get("assumptions") if isinstance(proposal.get("assumptions"), list) else [],
             "tickets": proposal.get("tickets") if isinstance(proposal.get("tickets"), list) else [],
         }
@@ -734,6 +757,7 @@ def current_planner_plan(
         "plan_version": None,
         "diff": [],
         "questions": [],
+        "question_resolutions": [],
         "assumptions": [],
         "tickets": [],
     }
@@ -778,6 +802,41 @@ def evaluate(control: dict, children: list[dict], repo_names: set[str], implemen
     if cyclic_dependencies(blockers_by_key):
         gaps.append("Implementation ticket dependency links form a cycle")
 
+    def dependency_state(ticket_key: str) -> tuple[list[str], list[str]]:
+        incomplete: set[str] = set()
+        external: set[str] = set()
+        pending = list(blockers_by_key.get(ticket_key, set()))
+        visited: set[str] = set()
+        while pending:
+            blocker = pending.pop()
+            if blocker in visited:
+                continue
+            visited.add(blocker)
+            if blocker not in by_key:
+                external.add(blocker)
+                continue
+            dependency = by_key[blocker]
+            if dependency["status"].lower() not in COMPLETE_STATUSES:
+                incomplete.add(blocker)
+            pending.extend(blockers_by_key.get(blocker, set()))
+        return sorted(incomplete), sorted(external)
+
+    def prerequisite_history(ticket_key: str) -> list[dict]:
+        details: dict[str, dict] = {}
+        pending = list(blockers_by_key.get(ticket_key, set()))
+        while pending:
+            blocker = pending.pop()
+            if blocker in details or blocker not in by_key:
+                continue
+            prerequisite = by_key[blocker]
+            details[blocker] = {
+                "key": blocker,
+                "status": prerequisite["status"],
+                "status_updated": prerequisite["status_updated"],
+            }
+            pending.extend(blockers_by_key.get(blocker, set()))
+        return [details[key] for key in sorted(details)]
+
     incomplete_phases = sorted(
         phase for phase, phase_tickets in phases.items() if any(ticket["status"].lower() not in COMPLETE_STATUSES for ticket in phase_tickets)
     )
@@ -786,22 +845,58 @@ def evaluate(control: dict, children: list[dict], repo_names: set[str], implemen
     waiting: list[str] = []
     blocked_tickets: list[dict] = []
     human_ready: list[dict] = []
+    waiting_reasons: dict[str, list[str]] = {}
+    dependency_risks: list[dict] = []
     if not gaps:
         for ticket in tickets:
-            if ticket["status"].lower() in COMPLETE_STATUSES:
+            incomplete_ancestors, external_ancestors = dependency_state(ticket["key"])
+            is_complete = ticket["status"].lower() in COMPLETE_STATUSES
+            is_active = ticket["status"].lower() not in START_STATUSES and not is_complete
+            if (
+                (is_complete or is_active or ticket["implementation_labeled"])
+                and (incomplete_ancestors or external_ancestors)
+            ):
+                prerequisite_details = [
+                    {
+                        "key": key,
+                        "status": by_key[key]["status"],
+                        "status_updated": by_key[key]["status_updated"],
+                    }
+                    for key in incomplete_ancestors
+                ]
+                dependency_risks.append({
+                    "key": ticket["key"],
+                    "status": ticket["status"],
+                    "assignee_id": ticket["assignee_id"],
+                    "status_updated": ticket["status_updated"],
+                    "incomplete_prerequisites": incomplete_ancestors,
+                    "prerequisite_details": prerequisite_details,
+                    "external_prerequisites": external_ancestors,
+                })
+            if is_complete:
                 continue
-            blockers = set(ticket["blockers"])
-            external = blockers - set(by_key)
-            incomplete = {key for key in blockers & set(by_key) if by_key[key]["status"].lower() not in COMPLETE_STATUSES}
-            if external or incomplete:
+            if incomplete_ancestors or external_ancestors:
                 waiting.append(ticket["key"])
+                waiting_reasons[ticket["key"]] = sorted(incomplete_ancestors + external_ancestors)
                 continue
             issue_labels = set(labels(next(item for item in children if key_of(item) == ticket["key"])))
             if NEEDS_INFO_LABEL in issue_labels:
                 blocked_tickets.append({"key": ticket["key"], "reasons": ["waiting for human clarification"]})
                 continue
             if HUMAN_READY_LABEL in issue_labels:
-                human_ready.append({"key": ticket["key"], "assignee": ticket["assignee"], "dependencies": ticket["blockers"]})
+                if ticket["status"].lower() in START_STATUSES:
+                    if not ticket["assignee"]:
+                        blocked_tickets.append({"key": ticket["key"], "reasons": ["human-ready ticket has no owner"]})
+                        continue
+                    human_ready.append({
+                        "key": ticket["key"],
+                        "assignee": ticket["assignee"],
+                        "assignee_id": ticket["assignee_id"],
+                        "status": ticket["status"],
+                        "status_updated": ticket["status_updated"],
+                        "dependencies": ticket["blockers"],
+                        "prerequisite_history": prerequisite_history(ticket["key"]),
+                    })
                 continue
             if AGENT_READY_LABEL not in issue_labels or ticket["implementation_labeled"]:
                 continue
@@ -826,6 +921,8 @@ def evaluate(control: dict, children: list[dict], repo_names: set[str], implemen
         "ready": ready if not gaps else [],
         "human_ready": human_ready if not gaps else [],
         "waiting": waiting,
+        "waiting_reasons": waiting_reasons,
+        "dependency_risks": dependency_risks,
         "blocked_tickets": blocked_tickets,
         "tickets": tickets,
     }

@@ -54,7 +54,60 @@ def changed_lines(patch: str) -> list[dict]:
     return result
 
 
-def make_impact_report(manifest: dict, patch: str) -> dict:
+def parse_file_inventory(raw_diff: str, numstat: str) -> list[dict]:
+    """Parse NUL-delimited Git metadata, including renames, binaries, and modes."""
+    records = [item for item in raw_diff.split("\0") if item]
+    binary_paths: set[str] = set()
+    stats = [item for item in numstat.split("\0") if item]
+    index = 0
+    while index < len(stats):
+        fields = stats[index].split("\t", 2)
+        index += 1
+        if len(fields) != 3:
+            raise ValueError("Git returned malformed numstat output")
+        added, deleted, path = fields
+        if not path:
+            if index + 1 >= len(stats):
+                raise ValueError("Git returned an incomplete renamed-file numstat entry")
+            index += 1
+            path = stats[index]
+            index += 1
+        if added == "-" and deleted == "-":
+            binary_paths.add(path)
+
+    inventory: list[dict] = []
+    index = 0
+    while index < len(records):
+        header = records[index].split()
+        index += 1
+        if len(header) != 5 or not header[0].startswith(":"):
+            raise ValueError("Git returned malformed raw diff output")
+        old_mode, new_mode, _, _, status = header
+        status_letter = status[:1]
+        if status_letter in {"R", "C"}:
+            if index + 1 >= len(records):
+                raise ValueError("Git returned an incomplete rename/copy entry")
+            old_path, new_path = records[index:index + 2]
+            index += 2
+        else:
+            old_path = records[index]
+            new_path = None if status_letter == "D" else old_path
+            index += 1
+        paths = list(dict.fromkeys(path for path in (old_path, new_path) if path))
+        inventory.append({
+            "status": status,
+            "old_path": old_path,
+            "path": new_path,
+            "paths": paths,
+            "old_mode": old_mode,
+            "new_mode": new_mode,
+            "mode_changed": old_mode != new_mode,
+            "binary": any(path in binary_paths for path in paths),
+        })
+    return inventory
+
+
+def make_impact_report(manifest: dict, patch: str, file_inventory: list[dict] | None = None) -> dict:
     lines = changed_lines(patch)
     added = set().union(*(identifiers(item["text"]) for item in lines if item["side"] == "added"))
     removed = set().union(*(identifiers(item["text"]) for item in lines if item["side"] == "removed"))
@@ -94,9 +147,16 @@ def make_impact_report(manifest: dict, patch: str) -> dict:
     for doc in manifest["docs"]:
         if doc.get("error"):
             unavailable.append({"id": doc["id"], "error": doc["error"]})
+    inventory = file_inventory if isinstance(file_inventory, list) else []
+    changed_files = {item["file"] for item in lines}
+    for item in inventory:
+        for path in item.get("paths", []):
+            if isinstance(path, str) and path:
+                changed_files.add(path)
     return {
         "pr": {key: manifest["pr"][key] for key in ("repo", "number", "head_sha", "base_sha")},
-        "changed_files": sorted({item["file"] for item in lines}),
+        "changed_files": sorted(changed_files),
+        "file_inventory": inventory,
         "changed_identifiers": identifiers_changed,
         "consumer_usages": usages,
         "unavailable_sources": unavailable,
