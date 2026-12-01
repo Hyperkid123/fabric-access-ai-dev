@@ -375,6 +375,8 @@ def build_context(
         "available_repositories": request["available_repositories"],
         "repository_context": request.get("repository_context", {}),
         "previous_repository_review": request.get("previous_repository_review"),
+        "team": request["team"],
+        "agent_routes": request["agent_routes"],
         "focus": request["focus"],
         "request_id": request["request_id"],
         "project_documents": project_docs,

@@ -131,7 +131,9 @@ PR draft and unmerged.
    webhook or any other mapped value. The Konflux profile does not reference
    this Secret.
 10. Before enabling the coordinator, verify its OpenCode child receives
-    `BOT_LABEL`, `BOT_TEAM_FIELD_ID`, and `BOT_IMPLEMENTATION_LABEL`.
+    `BOT_LABEL` and, when configured, `AGENTS_CONFIG_PATH`. The review bot and
+    coordinator/planner resolve Team, Jira project, labels, and agent triggers
+    through `dev-bots.yaml`.
     Rehor #691 (merged as c66c16d, contained in the advanced pin 6a473e9)
     replaced the exact-name allowlist with generic config-driven
     forwarding: the Python bridge collects the variable NAMES the selected
@@ -145,49 +147,20 @@ PR draft and unmerged.
     shared core. What remains is deployment and verification, not core
     code: the stage dispatcher image predates #691/#694, and end-to-end
     sandbox delivery must be verified with synthetic values before
-    cutover. Review Jira creation also needs 13 nonsecret
-    project/team/label/component settings from app-interface; they ride
-    the same declared-name mechanism through the review profile's
-    `FABRIC_` aliases, and internal values still must not be published in
-    this repository. The renderer rejects reserved `BOT_` names in
-    `sandbox.env`, so Secret references under those names are not a
-    working solution. The interim resolution stands: the review,
-    coordinator, and PR-label profiles declare nonreserved `FABRIC_`
-    aliases in `sandbox.env`, rendered from the 16 `fabric-access-rehor`
-    Secret keys (app-interface MR !220723, merged). The helpers
-    for review and coordinator are mode-aware: under
-    `REHOR_INPUT_SOURCE=sandbox` their configured `FABRIC_` deliveries are
-    required, with no `BOT_` or default fallback. The PR-label workflow
-    instructs the agent to stop if its project setting is absent; this is
-    not enforced by a helper. Legacy deployments keep the `BOT_` fallback.
-    Verify end-to-end sandbox delivery with synthetic values before relying
-    on the `FABRIC_` path.
+    cutover. The review workflow still needs the Chrome component ID from
+    App Interface through `FABRIC_JIRA_COMPONENT_ID_INSIGHTS_CHROME`; the
+    PR-label workflow still receives `FABRIC_JIRA_PROJECT`. These values
+    arrive through `sandbox.env`; a missing sandbox delivery blocks its
+    respective Jira creation flow. Legacy deployments retain the matching
+    `BOT_` fallbacks.
 11. DONE in this branch, not rolled out: Rehor #694 (merged upstream as
     a1a03a1, contained in the advanced pin 6a473e9) renders
     `${{ secret(...) }}` references in preflight `with:` maps per entry,
     immediately before each check executes, against the latest ESO-synced
-    Secret. The coordinator's `preflights[].with.project` and
-    `with.teamFieldId` now carry
-    `${{ secret('fabric-access-rehor', 'bot-jira-project') }}` and
-    `${{ secret('fabric-access-rehor', 'bot-team-field-id') }}` — the same
-    references as its `sandbox.env` deliveries. Drift is detected, not
-    made impossible: every entry reads its references fresh, only
-    start-outcome entries bind the values they observed, two starts that
-    observed different values fail the dispatch as a transient error, and
-    the sandbox launch render is compared against the bound values — a
-    difference refuses the launch. Skip and error observations never bind;
-    values referenced only by preflight parameters (never by
-    `sandbox.env`) get no launch-time re-check, while these two keys are
-    referenced by both and therefore compared at launch. The owner accepts
-    that resolved tier-2 values, including these Jira project and Team
-    field settings, are intentionally available to the agent and may
-    appear in its transcripts (the `fabric-project-state` start content
-    carries the Team field id and control keys); the trusted-helper flow
-    and the mode-aware delivery safeguards are unchanged. The remaining
-    `with` literals (control and implementation labels, `includeBacklog`)
-    are public non-secret values and stay literal; the public top-level
-    `BOT_JIRA_PROJECT` and `BOT_TEAM_FIELD_ID` env entries remain only
-    for legacy deployments and the legacy Python preflight. The dev-bot
+    Secret. The current coordinator preflight still requires literal project,
+    Team field, and implementation label parameters. They must be kept aligned
+    with `dev-bots.yaml` until dispatcher preflights read the catalog directly;
+    the coordinator and planner validate catalog settings after launch. The dev-bot
     pin is advanced to 6a473e9 with the dispatcher
     and preflights dist rebuilt, and the focused tests exercise deferred
     validation, synthetic rendering, and the resolved-parameter schema.
@@ -203,27 +176,22 @@ PR draft and unmerged.
     global defaults, and Code Mode `execute` can fetch separately. Confirm
     source access is appropriately scoped and external content is treated as
     untrusted. Do not broaden egress or tool permissions without approval.
-13. `jira_config.py` prints the resolved per-repository Jira settings
-    (project, team ID/name, labels, component, Team field) into its tool
-    output, which flows into agent transcripts and subagent prompts. Once
-    those settings are Vault-sourced through the `FABRIC_` sandbox
-    deliveries, rendered values can therefore appear in transcripts
-    end-to-end — do not claim otherwise. DECISION (owner): keep these
-    values in a trusted helper — Vault-backed Jira project/team settings
-    must NOT appear in model tool output or transcripts, and Jira creation
-    must be adapted to a trusted helper flow. A separate read-only agent is
-    designing that helper/flow; do not refactor the review workflow's Jira
-    creation concurrently while that design is underway. Until the exposure
-    is resolved, this config branch must not be published. The Slack
-    notification flow is unchanged by this decision.
+13. Jira creation settings are resolved in-process by the trusted
+    `jira_create.py` helper and are not emitted as model tool output. For
+    the review bot and coordinator/planner, Team name, ID, and field ID come
+    from the referenced top-level `teams` entry in `dev-bots.yaml`; Jira
+    project and labels also come from that entry. The Chrome component ID
+    remains deployment supplied. The
+    helper verifies the Team option and component before creating an issue.
 
 ## Legacy merge-safety
 
 The existing sidecar deployment templates remain the rollback path, subject to
 the pre-merge gate above:
 
-- `deploy/template.yaml` and `deploy/rbac-config-template.yaml` are not
-  modified. Image, sidecar, KEDA, and NetworkPolicy behavior stays identical.
+- `deploy/template.yaml` and `deploy/rbac-config-template.yaml` no longer
+  declare Team ID/name/field environment settings. Image, sidecar, KEDA, and
+  NetworkPolicy behavior stays identical.
 - Nothing starts PostgreSQL or Redis at image boot. The new
   `start-rbac-services.sh` is called only when `REHOR_INPUT_SOURCE=sandbox`;
   otherwise `setup-rbac-env.sh` waits for the legacy sidecars on the same
@@ -244,18 +212,16 @@ The UBI 9 image build, on-demand PostgreSQL and Redis startup, RBAC migrations,
 and Celery connection require validation for this branch. No image was
 published or promoted by this update.
 
-Current branch validation covers the five `instance.yaml` profiles through
-the real dispatcher discovery and the populated TypeScript preflight registry,
+Prior branch validation covered the five `instance.yaml` profiles through
+the real dispatcher discovery and populated TypeScript preflight registry,
 matched non-empty preflights, the EU+US schedule windows, and focused
-`restore-review-ledger` tests. The `FABRIC_` sandbox aliases additionally
-pass synthetic checks at the pinned runtime: dispatcher discovery accepts
-the names, rendering resolves every one of the 16 mapped Secret keys from
-synthetic data, one missing key (the RBAC team name) fails the whole render
-closed, and the `jira_config`/coordinator helpers resolve sandbox names,
-legacy `BOT_` fallbacks, and the Team-field indirection from synthetic
-values, including the mode-aware requirement that a sandbox delivery is
-mandatory (a legacy `BOT_` value, default, or public literal never stands
-in) while legacy deployments keep their fallbacks. Discovery and schema validation do not establish
+`restore-review-ledger` tests. Those checks predate the bot-catalog Team
+migration. Active sandbox maps no longer include Team field, Team ID, or Team
+name values; the review bot and coordinator/planner read these from
+`dev-bots.yaml`. Focused tests cover review, coordinator catalog routing,
+and planner Team selection; the broader coordinator and planner suites still
+have failures from older handoff expectations and an unavailable module.
+Discovery and schema validation do not establish
 behavioral parity with the legacy preflights. Runtime sandbox, proxy
 ownership/membership, centralized parity, and live GitHub/Jira behavior remain
 rollout-gate work. Current main also has failing coordinator and review tests;

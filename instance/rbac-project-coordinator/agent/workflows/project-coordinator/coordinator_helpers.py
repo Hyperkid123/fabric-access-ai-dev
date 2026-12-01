@@ -11,21 +11,66 @@ from functools import lru_cache
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
+import yaml
 from jira_mcp import jira_call
 
-FABRIC_PREFIX = "FABRIC_"
-LEGACY_PREFIX = "BOT_"
+
+BOT_CATALOG_PATH = Path(__file__).resolve().parents[2] / "dev-bots.yaml"
 
 
-def fabric_setting(suffix: str, environ: dict[str, str] | None = None) -> str:
-    """Read sandbox settings from FABRIC_ and legacy settings from BOT_."""
-    env = os.environ if environ is None else environ
-    value = env.get(FABRIC_PREFIX + suffix, "").strip()
-    if value:
-        return value
-    if env.get("REHOR_INPUT_SOURCE", "").strip() == "sandbox":
-        raise ValueError(f"Missing required sandbox setting: FABRIC_{suffix}")
-    return env.get(LEGACY_PREFIX + suffix, "").strip()
+def bot_catalog_path() -> Path:
+    """Use the configured catalog path, or the bundled catalog by default."""
+    configured = os.environ.get("AGENTS_CONFIG_PATH", "").strip()
+    return Path(configured) if configured else BOT_CATALOG_PATH
+
+
+def load_project_repos() -> dict:
+    """Load the coordinator's configured repository allowlist."""
+    path = Path(__file__).resolve().parents[2] / "project-repos.json"
+    try:
+        repositories = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as error:
+        raise ValueError(f"Repository allowlist is unavailable or invalid: {path}") from error
+    if not isinstance(repositories, dict):
+        raise ValueError(f"Repository allowlist must be a mapping: {path}")
+    return repositories
+
+
+def bot_team_config(bot_id: str) -> dict:
+    """Read a bot's Jira team identity from the shared bot catalog."""
+    path = bot_catalog_path()
+    try:
+        catalog = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except (OSError, yaml.YAMLError) as error:
+        raise ValueError(f"Bot catalog is unavailable or invalid: {path}") from error
+    agents = catalog.get("agents") if isinstance(catalog, dict) else None
+    bot = agents.get(bot_id) if isinstance(agents, dict) else None
+    refs = bot.get("teams") if isinstance(bot, dict) else None
+    if not isinstance(refs, list) or len(refs) != 1 or not isinstance(refs[0], str) or not refs[0]:
+        raise ValueError(f"Bot catalog must define exactly one team reference for {bot_id}")
+    teams = catalog.get("teams") if isinstance(catalog, dict) else None
+    team = teams.get(refs[0]) if isinstance(teams, dict) else None
+    if not isinstance(team, dict):
+        raise ValueError(f"Bot catalog is missing team {refs[0]} for {bot_id}")
+    name = team.get("name")
+    team_id = team.get("jira_team_id")
+    field_id = team.get("jira_team_field_id")
+    project = team.get("jira-project")
+    jira_labels = team.get("jira_labels")
+    if not isinstance(name, str) or not name.strip():
+        raise ValueError(f"Bot catalog has an invalid team name for {bot_id}")
+    if not isinstance(team_id, str) or not team_id.strip():
+        raise ValueError(f"Bot catalog has an invalid Jira Team ID for {bot_id}")
+    if not isinstance(field_id, str) or not re.fullmatch(r"customfield_\d+", field_id):
+        raise ValueError(f"Bot catalog has an invalid Jira Team field ID for {bot_id}")
+    if not isinstance(project, str) or not re.fullmatch(r"[A-Z][A-Z0-9_]*", project):
+        raise ValueError(f"Bot catalog has an invalid Jira project for {bot_id}")
+    if (not isinstance(jira_labels, list)
+            or any(not isinstance(label, str) or not re.fullmatch(r"[A-Za-z0-9:_-]+", label) for label in jira_labels)
+            or len(jira_labels) != len(set(jira_labels))):
+        raise ValueError(f"Bot catalog has invalid Jira labels for {bot_id}")
+    return {"name": name.strip(), "jira_team_id": team_id.strip(), "jira_team_field_id": field_id,
+            "jira-project": project, "jira_labels": jira_labels}
 
 PHASE_RE = re.compile(r"^phase:(\d{2})$")
 JQL_VALUE_RE = re.compile(r"^[A-Za-z0-9:_-]+$")
@@ -88,15 +133,6 @@ def coordinator_bot_id() -> str:
 def is_bot_authored(comment: dict) -> bool:
     author = jira_author_id(comment)
     return bool(author and author == coordinator_bot_id())
-
-
-def load_project_repos() -> dict:
-    """Read the configured review repository catalog shared by the workflows."""
-    path = Path(__file__).resolve().parents[4] / "rbac-config-review" / "agent" / "project-repos.json"
-    data = json.loads(path.read_text(encoding="utf-8"))
-    if not isinstance(data, dict):
-        raise ValueError("Review project-repos.json must contain a repository mapping")
-    return data
 
 
 def fields(issue: dict) -> dict:

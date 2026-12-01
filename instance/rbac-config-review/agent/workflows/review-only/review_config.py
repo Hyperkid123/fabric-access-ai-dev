@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
@@ -10,6 +11,7 @@ import yaml
 
 AGENT_DIR = Path(__file__).resolve().parents[2]
 CONFIG_PATH = AGENT_DIR / "review-context.yaml"
+BOT_CATALOG_PATH = AGENT_DIR.parent.parent / "rbac-project-coordinator" / "agent" / "dev-bots.yaml"
 DIMENSIONS_PATH = AGENT_DIR / "skills" / "dimensional-review" / "dimensions.yaml"
 _ID = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 _REPO_PART = re.compile(r"^[A-Za-z0-9_.-]+$")
@@ -26,6 +28,75 @@ def environment_variable_name(value: object) -> str | None:
         return None
     match = _ENV_REFERENCE.fullmatch(value)
     return match.group(1) if match else None
+
+
+def bot_catalog() -> dict:
+    """Load the shared agent and team catalog."""
+    configured = os.environ.get("AGENTS_CONFIG_PATH", "").strip()
+    path = Path(configured) if configured else BOT_CATALOG_PATH
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except (OSError, yaml.YAMLError) as exc:
+        raise ReviewConfigError(f"Cannot read bot team catalog: {path}") from exc
+    if not isinstance(data, dict):
+        raise ReviewConfigError("Bot catalog must be a mapping")
+    return data
+
+
+def team_config(team: object, team_ref: str) -> dict:
+    """Validate the Jira settings of one catalog team."""
+    if not isinstance(team, dict):
+        raise ReviewConfigError(f"Bot catalog has no team {team_ref}")
+    name = team.get("name")
+    team_id = team.get("jira_team_id")
+    team_field_id = team.get("jira_team_field_id")
+    project = team.get("jira-project")
+    labels = team.get("jira_labels")
+    if not isinstance(name, str) or not name.strip():
+        raise ReviewConfigError(f"Bot catalog has an invalid team name for {team_ref}")
+    if not isinstance(team_id, str) or not team_id.strip():
+        raise ReviewConfigError(f"Bot catalog has an invalid Jira Team ID for {team_ref}")
+    if not isinstance(team_field_id, str) or not re.fullmatch(r"customfield_\d+", team_field_id):
+        raise ReviewConfigError(f"Bot catalog has an invalid Jira Team field ID for {team_ref}")
+    if not isinstance(project, str) or not re.fullmatch(r"[A-Z][A-Z0-9_]*", project):
+        raise ReviewConfigError(f"Bot catalog has an invalid Jira project for {team_ref}")
+    if (not isinstance(labels, list)
+            or any(not isinstance(label, str) or not re.fullmatch(r"[A-Za-z0-9:_-]+", label) for label in labels)
+            or len(labels) != len(set(labels))):
+        raise ReviewConfigError(f"Bot catalog has invalid Jira labels for {team_ref}")
+    return {"name": name.strip(), "jira_team_id": team_id.strip(),
+            "jira_team_field_id": team_field_id, "jira-project": project, "jira_labels": labels}
+
+
+def bot_team_config(bot_id: str) -> dict:
+    """Resolve the bot's Jira team reference in the shared catalog."""
+    data = bot_catalog()
+    agents = data.get("agents") if isinstance(data, dict) else None
+    bot = agents.get(bot_id) if isinstance(agents, dict) else None
+    refs = bot.get("teams") if isinstance(bot, dict) else None
+    if not isinstance(refs, list) or len(refs) != 1 or not isinstance(refs[0], str) or not refs[0]:
+        raise ReviewConfigError(f"Bot catalog must define exactly one team reference for {bot_id}")
+    teams = data.get("teams") if isinstance(data, dict) else None
+    team = teams.get(refs[0]) if isinstance(teams, dict) else None
+    return team_config(team, refs[0])
+
+
+def repository_team_config(target_repository: str) -> dict:
+    """Resolve the unique owning team of a configured target repository."""
+    repo_name = target_repository.rsplit("/", 1)[-1]
+    teams = bot_catalog().get("teams")
+    if not isinstance(teams, dict):
+        raise ReviewConfigError("Bot catalog has no teams mapping")
+    matches = []
+    for ref, team in teams.items():
+        repositories = team.get("repositories") if isinstance(team, dict) else None
+        if not isinstance(repositories, list):
+            raise ReviewConfigError(f"Bot catalog has invalid repositories for team {ref}")
+        if any(isinstance(repo, dict) and repo.get("name") == repo_name for repo in repositories):
+            matches.append((ref, team))
+    if len(matches) != 1:
+        raise ReviewConfigError(f"Bot catalog must define one owning team for repository {repo_name}")
+    return team_config(matches[0][1], matches[0][0])
 
 
 def github_repo_url(url: str) -> str:
@@ -140,22 +211,6 @@ def load_config(path: Path = CONFIG_PATH) -> dict:
         if jira is not None:
             if not isinstance(jira, dict):
                 raise ReviewConfigError(f"repositories.{repo_key}.jira must be a mapping")
-            team_field = jira.get("team_field")
-            team_field_env = environment_variable_name(jira.get("team_field_env"))
-            if team_field is not None and (not isinstance(team_field, str) or not re.fullmatch(
-                    r"customfield_[0-9]+", team_field)):
-                raise ReviewConfigError(
-                    f"repositories.{repo_key}.jira.team_field must be a Jira custom-field ID"
-                )
-            if jira.get("team_field_env") is not None and team_field_env is None:
-                raise ReviewConfigError(
-                    f"repositories.{repo_key}.jira.team_field_env "
-                    "must use a ${UPPERCASE_ENVIRONMENT_VARIABLE} reference"
-                )
-            if team_field is None and team_field_env is None:
-                raise ReviewConfigError(
-                    f"repositories.{repo_key}.jira needs a team_field literal or a team_field_env reference"
-                )
             profiles = jira.get("profiles")
             if not isinstance(profiles, dict) or not profiles:
                 raise ReviewConfigError(f"repositories.{repo_key}.jira.profiles must be a non-empty mapping")
@@ -175,13 +230,6 @@ def load_config(path: Path = CONFIG_PATH) -> dict:
                 if target_repository in target_repositories:
                     raise ReviewConfigError(f"Jira target repository is duplicated: {target_repository}")
                 target_repositories.add(target_repository)
-                for field in ("project_env", "team_id_env", "team_name_env", "labels_env"):
-                    env_name = profile.get(field)
-                    if environment_variable_name(env_name) is None:
-                        raise ReviewConfigError(
-                            f"repositories.{repo_key}.jira.profiles.{profile_name}.{field} "
-                            "must use a ${UPPERCASE_ENVIRONMENT_VARIABLE} reference"
-                        )
                 if ("component_id_env" in profile
                         and environment_variable_name(profile["component_id_env"]) is None):
                     raise ReviewConfigError(

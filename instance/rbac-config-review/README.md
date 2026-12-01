@@ -57,36 +57,29 @@ repositories:
       - id: rbac-config-readme
         url: https://github.com/project-kessel/rbac-config/blob/master/README.md
     jira:
-      team_field: customfield_10001
-      # Vault-sourced Team field (sandbox FABRIC_TEAM_FIELD_ID): required
-      # under REHOR_INPUT_SOURCE=sandbox; the literal team_field above is
-      # the non-sandbox fallback.
-      team_field_env: ${FABRIC_TEAM_FIELD_ID}
       profiles:
         current-team:
           target_repository: project-kessel/insights-rbac
-          team_name_env: ${FABRIC_JIRA_TEAM_NAME_INSIGHTS_RBAC}
-          project_env: ${FABRIC_JIRA_PROJECT_INSIGHTS_RBAC}
-          team_id_env: ${FABRIC_JIRA_TEAM_ID_INSIGHTS_RBAC}
-          labels_env: ${FABRIC_JIRA_LABELS_INSIGHTS_RBAC}
         inventory-api:
           target_repository: project-kessel/inventory-api
-          team_name_env: ${FABRIC_JIRA_TEAM_NAME_INVENTORY_API}
-          project_env: ${FABRIC_JIRA_PROJECT_INVENTORY_API}
-          team_id_env: ${FABRIC_JIRA_TEAM_ID_INVENTORY_API}
-          labels_env: ${FABRIC_JIRA_LABELS_INVENTORY_API}
     skills: []
     format: standard
 ```
 
-The per-repository settings are:
+The coordinator's implementation-bot routing is maintained in
+`instance/rbac-project-coordinator/agent/dev-bots.yaml`, separately from this
+review context. It maps the implementation bot to its supported repositories
+and each repository's Jira labels; it does not affect review-bot queue
+selection.
 
-- **`dev-bot-labels`** (optional): Jira labels the Fabric Access
-  `dev-bot-coordinator` adds to an implementation ticket when it is ready to
-  start. The coordinator reads the list from the matching repository entry;
-  these labels do not affect review-bot queue selection. For example,
-  `insights-rbac` uses `repo:insights-rbac` and
-  `hcc-ai-platform-accessmanagement`.
+Jira follow-up issues use the team that owns the target repository in
+`dev-bots.yaml`: Console Access for `insights-rbac`, Console - Kessel for
+`inventory-api`, and Console - Framework for `insights-chrome`. The catalog
+defines each team's Jira project, Team ID, field, and labels. The Chrome
+component ID remains deployment supplied. Set `AGENTS_CONFIG_PATH` to an
+absolute path available to the bot process to override the bundled catalog.
+
+The per-repository settings in this file are:
 - **`related`** (optional): GitHub repositories whose pinned source may help
   check cross-repository contracts. Each entry needs a unique lowercase `id`,
   an HTTPS GitHub repository `url`, and a short `relationship` description.
@@ -109,23 +102,21 @@ The per-repository settings are:
   bullet-point risk section, a compact findings table, and commands for
   contextual answers, re-review, and verification.
 - **`jira`** (optional): Its presence enables Jira follow-up for that review
-  repository. `team_field` is the Jira Team custom-field key; each profile maps
-  a target repository to a Jira project, Team name/ID, and optional labels.
-  A profile may also configure `component_id_env`; when present, the Jira
-  creator sets that component on new issues. Component IDs, like Team IDs,
-  belong in App Interface rather than this public file.
-  The `*_env` values use explicit `${ENV_NAME}` references. The Jira resolver
-  reads those names from the process environment and rejects unmarked strings,
-  so a variable name cannot be mistaken for a literal value. Labels are JSON
-  arrays such as `[]` or `["review-bot"]`. Keep actual IDs in App Interface,
-  not this public file. No global creation toggle is used. A verified member
+  repository. Each profile identifies a target repository. A profile may also
+  configure `component_id_env`; when
+  present, the Jira creator sets that component on new issues. The Team name,
+  Team ID, Team field ID, project, and labels come from the repository's owning
+  team in the top-level `teams` mapping in
+  `instance/rbac-project-coordinator/agent/dev-bots.yaml`. A missing or
+  ambiguous owning team blocks creation. No global creation toggle is used. A verified member
   can ask in natural language for a Jira ticket for an out-of-scope change or
   finding. A verifier-confirmed cross-repo finding with exactly one configured
-  related-repository owner automatically routes to that owner's team profile.
+  related-repository owner automatically routes to that owner's repository
+  profile.
   Current-team tickets remain request-only. The runner delegates content
   planning to `jira-ticket-creator` (public summary, description, marker, and
   target only — it has no Jira access), then creates the issue through the
-  trusted `jira_create.py` helper, which resolves the Vault-backed settings
+  trusted `jira_create.py` helper, which resolves the repository settings
   in-process and never exposes them to the model. The helper's deterministic
   marker avoids duplicates and Jira keys/URLs stay out of public PR comments.
 
@@ -636,8 +627,8 @@ uses the current-team profile for out-of-scope work. After verification, it
 automatically creates a ticket for a cross-repo finding only when pinned
 evidence identifies one configured owning repository unambiguously. The
 `jira-ticket-creator` subagent plans only public issue content; the trusted
-`jira_create.py` helper then resolves the App Interface
-environment settings in-process, verifies the configured Team option and
+`jira_create.py` helper then resolves the catalog settings and component
+environment in-process, verifies the configured Team option and
 component, and creates or reuses the issue. Tier-2 settings are available to the
 agent and may appear in its transcript. The request is idempotent, and the bot does not publish
 Jira keys or URLs in GitHub comments.
@@ -660,24 +651,12 @@ review deployment settings are:
 | `BOT_CONFIG_PATH` | `instance/rbac-config-review` |
 | `BOT_EXECUTION_ENGINE` | `coordinator` |
 | `BOT_LABEL` | `Prokurátor Velký Bratr` |
-| `BOT_JIRA_PROJECT_INSIGHTS_RBAC` | `RHCLOUD` (set in App Interface) |
-| `BOT_JIRA_TEAM_ID_INSIGHTS_RBAC` | Console - Access Team value ID (set in App Interface) |
-| `BOT_JIRA_TEAM_NAME_INSIGHTS_RBAC` | `Console - Access` (set in App Interface) |
-| `BOT_JIRA_LABELS_INSIGHTS_RBAC` | JSON list, such as `[]` (set in App Interface) |
-| `BOT_JIRA_PROJECT_INVENTORY_API` | `RHCLOUD` (set in App Interface) |
-| `BOT_JIRA_TEAM_ID_INVENTORY_API` | Console - Kessel Team value ID (set in App Interface) |
-| `BOT_JIRA_TEAM_NAME_INVENTORY_API` | `Console - Kessel` (set in App Interface) |
-| `BOT_JIRA_LABELS_INVENTORY_API` | JSON list, such as `[]` (set in App Interface) |
-| `BOT_JIRA_PROJECT_INSIGHTS_CHROME` | `RHCLOUD` (set in App Interface) |
-| `BOT_JIRA_TEAM_ID_INSIGHTS_CHROME` | Console - Framework Team value ID (set in App Interface) |
-| `BOT_JIRA_TEAM_NAME_INSIGHTS_CHROME` | `Console - Framework` (set in App Interface) |
 | `BOT_JIRA_COMPONENT_ID_INSIGHTS_CHROME` | Console Framework component ID (set in App Interface) |
-| `BOT_JIRA_LABELS_INSIGHTS_CHROME` | `["platform-experience-services"]` (set in App Interface) |
 
 ### Sandbox delivery (HyperShell dispatcher)
 
-Under the dispatcher, the same settings arrive as nonreserved `FABRIC_`
-environment variables rendered from the tier-2 `fabric-access-rehor`
+Under the dispatcher, the Chrome component setting arrives as a nonreserved `FABRIC_`
+environment variable rendered from the tier-2 `fabric-access-rehor`
 Kubernetes Secret (app-interface draft MR !220723) via `sandbox.env` secret
 references. In the sandbox every `FABRIC_` delivery is required — a missing
 one blocks the helper — while legacy (non-sandbox) deployments fall back to
@@ -686,27 +665,16 @@ until cutover. The mapping is:
 
 | Sandbox variable | Secret key |
 |---|---|
-| `FABRIC_TEAM_FIELD_ID` | `bot-team-field-id` |
-| `FABRIC_JIRA_PROJECT_INSIGHTS_RBAC` | `bot-jira-project-insights-rbac` |
-| `FABRIC_JIRA_TEAM_ID_INSIGHTS_RBAC` | `bot-jira-team-id-insights-rbac` |
-| `FABRIC_JIRA_TEAM_NAME_INSIGHTS_RBAC` | `bot-jira-team-name-insights-rbac` |
-| `FABRIC_JIRA_LABELS_INSIGHTS_RBAC` | `bot-jira-labels-insights-rbac` |
-| `FABRIC_JIRA_PROJECT_INVENTORY_API` | `bot-jira-project-inventory-api` |
-| `FABRIC_JIRA_TEAM_ID_INVENTORY_API` | `bot-jira-team-id-inventory-api` |
-| `FABRIC_JIRA_TEAM_NAME_INVENTORY_API` | `bot-jira-team-name-inventory-api` |
-| `FABRIC_JIRA_LABELS_INVENTORY_API` | `bot-jira-labels-inventory-api` |
-| `FABRIC_JIRA_PROJECT_INSIGHTS_CHROME` | `bot-jira-project-insights-chrome` |
-| `FABRIC_JIRA_TEAM_ID_INSIGHTS_CHROME` | `bot-jira-team-id-insights-chrome` |
-| `FABRIC_JIRA_TEAM_NAME_INSIGHTS_CHROME` | `bot-jira-team-name-insights-chrome` |
 | `FABRIC_JIRA_COMPONENT_ID_INSIGHTS_CHROME` | `bot-jira-component-id-insights-chrome` |
-| `FABRIC_JIRA_LABELS_INSIGHTS_CHROME` | `bot-jira-labels-insights-chrome` |
 
 These names are accepted by the pinned dispatcher's `sandbox.env`
 validation. The dev-bot pin in this branch points to rehor
 master 6a473e9, whose #691 declared-name forwarding delivers them to the
 OpenCode child in sandbox mode; the stage dispatcher image still predates
 #691/#694 and end-to-end delivery is unverified — see the readiness
-gates in `HYPERSHELL-MIGRATION.md` before relying on them. No values are stored in this repository. Under
+gates in `HYPERSHELL-MIGRATION.md` before relying on them. Team, project, and
+label settings are stored in the bot catalog; the component ID remains in
+App Interface. Under
 `REHOR_INPUT_SOURCE=sandbox` every configured `FABRIC_` delivery is
 required: a missing one is a loud configuration blocker, never a silent
 legacy `BOT_`, default, or public-literal fallback. Outside the sandbox the

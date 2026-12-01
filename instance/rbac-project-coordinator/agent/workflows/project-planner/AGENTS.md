@@ -96,8 +96,9 @@ recursively into one-PR tickets.
    those conditions. These are part of the ticket's Jira update after approval.
 6. Route a ticket to a human when it already has a person assigned, needs a
    design decision, needs cross-team coordination, or requires access the
-   agent lacks. Route other ready work to an agent. Include a configured
-   repository and a routing reason for human-owned work.
+   agent lacks. Route other ready work to an agent from the manifest's
+   `agent_routes`. Use its configured repository, team and trigger; include a
+   configured repository and a routing reason for human-owned work.
 7. Build one acyclic dependency graph across existing and proposed work in
    both lanes. Record assumptions; a failed assumption triggers a targeted
    replan.
