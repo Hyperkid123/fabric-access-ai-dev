@@ -54,19 +54,9 @@ PR draft and unmerged.
 
 ## Rollout gates
 
-1. Done: the rehor preflight port is merged (core #680) and the `dev-bot`
-   submodule pin tracks rehor `master`, currently
-   `b7bfd8b29bfbc1a2e04758194ce17b2f20c87054` — a pure fast-forward over the
-   #680 squash merge that adds tier-2 `sandbox.env` secret rendering (#681),
-   the runner identity-header fix (#682), native sandbox env delivery (#688),
-   a Grype dependency bump (#683), Renovate preflights and shared GitHub changes
-   (#689), and constrained profile egress support (#690). Advanced in
-   this branch to verified rehor `master`
-   `6a473e923f0ae144e480894eeeb6e4a7c08ea34a` — a pure fast-forward over
-   b7bfd8b that adds memory-server task documents (#693), per-entry
-   preflight parameter secret rendering (#694), declared environment
-   forwarding to the OpenCode child (#691), and GitLab transport
-   documentation (#695).
+1. The rehor preflight port is merged (core #680). The current `dev-bot`
+   submodule pin is `91149631b8119cb3f7409bffe10bfb2594395e3f`, including
+   secret rendering (#694) and declared environment forwarding (#691).
 2. Deploy a dispatcher that includes KEDA-style schedules (rehor #674) and
    the fabric preflights, with proxy routes, memory access, and the
    `hcc-accessmanagement-tenant/fabric-access-ai-dev` image promoted so the
@@ -134,7 +124,7 @@ PR draft and unmerged.
     `BOT_LABEL` and, when configured, `AGENTS_CONFIG_PATH`. The review bot and
     coordinator/planner resolve Team, Jira project, labels, and agent triggers
     through `dev-bots.yaml`.
-    Rehor #691 (merged as c66c16d, contained in the advanced pin 6a473e9)
+    Rehor #691 (merged as c66c16d, contained in the current pin 9114963)
     replaced the exact-name allowlist with generic config-driven
     forwarding: the Python bridge collects the variable NAMES the selected
     agent's configuration declares — workflow manifest
@@ -154,16 +144,14 @@ PR draft and unmerged.
     respective Jira creation flow. Legacy deployments retain the matching
     `BOT_` fallbacks.
 11. DONE in this branch, not rolled out: Rehor #694 (merged upstream as
-    a1a03a1, contained in the advanced pin 6a473e9) renders
+    a1a03a1, contained in the current pin 9114963) renders
     `${{ secret(...) }}` references in preflight `with:` maps per entry,
     immediately before each check executes, against the latest ESO-synced
     Secret. The current coordinator preflight still requires literal project,
     Team field, and implementation label parameters. They must be kept aligned
     with `dev-bots.yaml` until dispatcher preflights read the catalog directly;
     the coordinator and planner validate catalog settings after launch. The dev-bot
-    pin is advanced to 6a473e9 with the dispatcher
-    and preflights dist rebuilt, and the focused tests exercise deferred
-    validation, synthetic rendering, and the resolved-parameter schema.
+    pin is 9114963, and the profile tests check the resolved-parameter schema.
     Deployment gates remain: the stage dispatcher image predates #694,
     end-to-end sandbox validation is pending, and centralized preflight
     parity work (Rehor #692 — coordinator planning/eligibility and review
@@ -218,10 +206,10 @@ matched non-empty preflights, the EU+US schedule windows, and focused
 `restore-review-ledger` tests. Those checks predate the bot-catalog Team
 migration. Active sandbox maps no longer include Team field, Team ID, or Team
 name values; the review bot and coordinator/planner read these from
-`dev-bots.yaml`. Focused tests cover review, coordinator catalog routing,
-and planner Team selection; the broader coordinator and planner suites still
-have failures from older handoff expectations and an unavailable module.
-Discovery and schema validation do not establish
+`dev-bots.yaml`. After rebasing onto current main, the review suite passed
+with the pinned Rehor files available in an isolated checkout, and the
+coordinator and planner suites passed. Dispatcher profile tests also passed
+against the pinned Rehor build. Discovery and schema validation do not establish
 behavioral parity with the legacy preflights. Runtime sandbox, proxy
 ownership/membership, centralized parity, and live GitHub/Jira behavior remain
 rollout-gate work. Current main also has failing coordinator and review tests;

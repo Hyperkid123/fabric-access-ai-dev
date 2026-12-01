@@ -165,18 +165,18 @@ def test_handoff_pauses_for_pending_planner_request(modules, monkeypatch):
 def test_new_request_carries_previous_mapping_from_jira(modules, monkeypatch):
     planner, _ = modules
     helper = importlib.import_module("coordinator_helpers")
-    team_field = "customfield_1"
-    child = {"key": "RHCLOUD-102", "fields": {"summary": "Change schema", "description": "Config", "labels": [], team_field: {"id": "42"}}}
+    team_field = "customfield_10001"
+    team_id = "b3a2bba6-3493-446f-aa14-a58d8b2334b8"
+    child = {"key": "RHCLOUD-102", "fields": {"summary": "Change schema", "description": "Config", "labels": [], team_field: {"id": team_id}}}
     previous = {"ticket_snapshot_hash": helper.ticket_plan_digest(helper.planner_ticket_snapshot([child], team_field)),
                 "tickets": [{"ticket_id": "RHCLOUD-102", "repository": None, "reason": "Which repository?"}],
                 "needs_info": ["RHCLOUD-102"]}
     previous_body = "PLANNER: Planner update - Repository mapping\n```planner-repository-review\n" + json.dumps(previous) + "\n```\nPlanner request comment: 504"
-    control = {"key": "RHCLOUD-101", "fields": {"parent": {"key": "RHCLOUD-100"}, "labels": ["dev-bot-coordinator"], team_field: {"id": "42"},
+    control = {"key": "RHCLOUD-101", "fields": {"parent": {"key": "RHCLOUD-100"}, "labels": ["dev-bot-coordinator"], team_field: {"id": team_id},
                "comment": {"comments": [{"id": "600", "body": previous_body, "author": {"account_id": "jira-bot"}}, {"id": "601", "author": {"account_id": "human"}, "body": "PLANNER: /coord plan RHCLOUD-102=rbac-config"}]}}}
     parent = {"key": "RHCLOUD-100", "fields": {"labels": ["repo:rbac-config"], "summary": "Epic", "description": "Goal"}}
     store = {item["key"]: item for item in (control, parent, child)}
     monkeypatch.setenv("BOT_LABEL", "dev-bot-coordinator")
-    monkeypatch.setenv("BOT_TEAM_FIELD_ID", team_field)
     monkeypatch.delenv("REHOR_INPUT_SOURCE", raising=False)
     monkeypatch.setattr(planner, "get_issue", lambda key, **_kwargs: store[key])
     monkeypatch.setattr(planner, "search_all", lambda *_args: [control, child])

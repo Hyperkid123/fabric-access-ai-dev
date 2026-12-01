@@ -3,7 +3,7 @@
 
 The review runner delegates creation here after the `jira-ticket-creator`
 subagent has planned public issue content. This helper is the only component
-that resolves the Vault-backed project, Team, label, and component settings:
+that resolves catalog project, Team and labels plus the component setting:
 they are read in-process through `jira_config.resolve()` and never returned
 to the model, GitHub, or a transcript. Every Jira call goes through the
 shared `.claude/skills/jira_mcp.py` client (no fork) with file-descriptor

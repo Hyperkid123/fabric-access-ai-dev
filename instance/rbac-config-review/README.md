@@ -73,7 +73,7 @@ and each repository's Jira labels; it does not affect review-bot queue
 selection.
 
 Jira follow-up issues use the team that owns the target repository in
-`dev-bots.yaml`: Console Access for `insights-rbac`, Console - Kessel for
+`dev-bots.yaml`: Console - Access for `insights-rbac`, Console - Kessel for
 `inventory-api`, and Console - Framework for `insights-chrome`. The catalog
 defines each team's Jira project, Team ID, field, and labels. The Chrome
 component ID remains deployment supplied. Set `AGENTS_CONFIG_PATH` to an
@@ -669,7 +669,7 @@ until cutover. The mapping is:
 
 These names are accepted by the pinned dispatcher's `sandbox.env`
 validation. The dev-bot pin in this branch points to rehor
-master 6a473e9, whose #691 declared-name forwarding delivers them to the
+master 9114963, whose #691 declared-name forwarding delivers them to the
 OpenCode child in sandbox mode; the stage dispatcher image still predates
 #691/#694 and end-to-end delivery is unverified — see the readiness
 gates in `HYPERSHELL-MIGRATION.md` before relying on them. Team, project, and

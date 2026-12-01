@@ -13,7 +13,7 @@ from review_config import ReviewConfigError, bot_team_config, load_config  # noq
 
 
 @pytest.mark.parametrize(("repo", "target", "team_id", "name", "labels"), [
-    ("insights-rbac", "project-kessel/insights-rbac", "b3a2bba6-3493-446f-aa14-a58d8b2334b8", "Console Access", []),
+    ("insights-rbac", "project-kessel/insights-rbac", "b3a2bba6-3493-446f-aa14-a58d8b2334b8", "Console - Access", []),
     ("insights-rbac", "project-kessel/inventory-api", "0565e73b-8086-4228-9d8e-58a35ae78984", "Console - Kessel", []),
     ("insights-chrome", "RedHatInsights/insights-chrome", "ae9633ff-0523-49b5-b99b-16342fc5a327", "Console - Framework", ["platform-experience-services"]),
 ])

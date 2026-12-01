@@ -16,7 +16,9 @@ import yaml
 sys.path.insert(0, str(Path.cwd() / ".claude" / "skills"))
 sys.path.insert(0, str(Path.cwd() / "presets" / "shared" / "preflight"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "project-coordinator"))
-from actions import COMMAND_HELP_FOOTER, bot_registry, coordinator_trigger_label, implementation_bot  # noqa: E402
+from actions import (  # noqa: E402
+    COMMAND_HELP_FOOTER, bot_registry, coordinator_repositories, coordinator_trigger_label, implementation_bot,
+)
 from jira_mcp import jira_call, jira_cleanup  # noqa: E402
 from coordinator_helpers import (  # noqa: E402
     PLANNER_RECEIPT,
@@ -217,7 +219,8 @@ def current_request(
         }
     implementation = implementation_bot()
     agent_name = next(name for name, agent in bot_registry()["agents"].items() if agent == implementation)
-    available = sorted(set(load_project_repos()) & {repo["name"] for repo in implementation["repositories"]})
+    available = sorted(set(load_project_repos()) & coordinator_repositories()
+                       & {repo["name"] for repo in implementation["repositories"]})
     agent_routes = {
         name: {"agent": agent_name, "config_path": implementation["config_path"],
                "trigger": implementation["trigger"]}

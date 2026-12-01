@@ -456,7 +456,7 @@ def test_bot_team_settings_come_from_catalog(monkeypatch):
     monkeypatch.setenv("BOT_TEAM_FIELD_ID", "customfield_888888")
     team = coordinator.bot_team_config("rbac-project-coordinator")
     assert team == {
-        "name": "Console Access",
+        "name": "Console - Access",
         "jira_team_id": TEAM_ID,
         "jira_team_field_id": TEAM_FIELD,
         "jira-project": "RHCLOUD",
@@ -511,6 +511,13 @@ def test_handoff_requires_configured_trigger_and_repository_labels(monkeypatch):
     assert actions.repository_handoff_labels(["insights-rbac"], "new-trigger") == [
         "new-trigger", "repo:insights-rbac",
     ]
+    team_repositories = registry["teams"]["console_access"]["repositories"]
+    registry["teams"]["console_access"]["repositories"] = [
+        repo for repo in team_repositories if repo["name"] != "insights-rbac"
+    ]
+    with pytest.raises(ValueError, match="Coordinator team does not handle"):
+        actions.repository_handoff_labels(["insights-rbac"], "new-trigger")
+    registry["teams"]["console_access"]["repositories"] = team_repositories
     agent["repositories"][0]["jira"][0]["labels"] = []
     with pytest.raises(ValueError, match="valid labels"):
         actions.repository_handoff_labels(["insights-rbac"], "new-trigger")

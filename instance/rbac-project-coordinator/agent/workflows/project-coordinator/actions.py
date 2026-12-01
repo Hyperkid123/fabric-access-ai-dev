@@ -167,6 +167,26 @@ def coordinator_trigger_label() -> str:
     return values[0]
 
 
+def coordinator_repositories() -> set[str]:
+    """Read the coordinator team's repository scope from the catalog."""
+    catalog = bot_registry()
+    coordinator = catalog["agents"].get("rbac-project-coordinator")
+    refs = coordinator.get("teams") if isinstance(coordinator, dict) else None
+    teams = catalog.get("teams")
+    if not isinstance(refs, list) or len(refs) != 1 or not isinstance(refs[0], str):
+        raise ValueError("Coordinator must reference exactly one team")
+    team = teams.get(refs[0]) if isinstance(teams, dict) else None
+    repositories = team.get("repositories") if isinstance(team, dict) else None
+    if not isinstance(repositories, list):
+        raise ValueError("Coordinator team must define its repositories")
+    names = [repo.get("name") if isinstance(repo, dict) else None for repo in repositories]
+    if any(not isinstance(name, str) or not re.fullmatch(r"[a-z0-9-]+", name) for name in names):
+        raise ValueError("Coordinator team has an invalid repository")
+    if len(names) != len(set(names)):
+        raise ValueError("Coordinator team has duplicate repositories")
+    return set(names)
+
+
 def implementation_bot() -> dict:
     """Resolve and validate the catalog's implementation bot."""
     agents = bot_registry()["agents"]
@@ -234,11 +254,14 @@ def repository_handoff_labels(repo_names: list[str], implementation_label: str) 
     if implementation_label != bot["trigger"]["jira"]["labels"][0]:
         raise ValueError("Implementation trigger label differs from the bot catalog")
     repositories = {item["name"]: item for item in bot["repositories"]}
+    team_repositories = coordinator_repositories()
     configured: list[str] = []
     for repo_name in repo_names:
         repository = repositories.get(repo_name)
         if repository is None:
             raise ValueError(f"Implementation bot does not handle repository {repo_name}")
+        if repo_name not in team_repositories:
+            raise ValueError(f"Coordinator team does not handle repository {repo_name}")
         if bot["trigger"]["use_repository_label"]:
             for jira_config in repository["jira"]:
                 configured.extend(jira_config["labels"])

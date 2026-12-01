@@ -2,7 +2,7 @@
 # Teams and repositories may define Jira labels.
 teams:
   console_access:
-    name: Console Access
+    name: Console - Access
     jira_team_id: "b3a2bba6-3493-446f-aa14-a58d8b2334b8"
     jira_team_field_id: customfield_10001
     jira-project: RHCLOUD
