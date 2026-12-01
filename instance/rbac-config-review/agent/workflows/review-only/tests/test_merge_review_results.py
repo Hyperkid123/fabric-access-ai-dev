@@ -33,7 +33,7 @@ def test_merge_cli_uses_consensus_and_keeps_the_highest_severity(tmp_path, monke
     plan_path.write_text(json.dumps(plan("security", "correctness", "integration", "performance")))
     results_path.write_text(json.dumps({
         "integration": result("integration", finding("Missing authorization check", "view.py", 8)),
-        "correctness": result("correctness", finding("Guard absent", "view.py", 4,
+        "correctness": result("correctness", finding("Missing authorization guard", "view.py", 4,
                                                      evidence="Longer evidence")),
         "security": result("security", finding("Missing authorization check", "view.py", 2,
                                                severity="high", evidence="Short")),
@@ -50,6 +50,9 @@ def test_merge_cli_uses_consensus_and_keeps_the_highest_severity(tmp_path, monke
     assert item["dimension"] == "correctness"
     assert item["agreed_by"] == ["security", "correctness", "integration"]
     assert item["agreed_by_skills"] == ["review:security", "review:correctness", "review:integration"]
+    assert [item["dimension"] for item in item["reviewer_attributions"]] == [
+        "security", "correctness", "integration",
+    ]
     assert item["agreed_count"] == 3 and item["consensus"] is True
     assert item["severity"] == "high"
 
@@ -63,7 +66,10 @@ def test_merge_keeps_distinct_findings_and_reports_incomplete_passes():
         "db-schema": {"findings": []},
     })
     assert merged["failed_dimensions"] == ["db-schema", "integration"]
-    assert len(merged["findings"]) == 3
-    assert [item["agreed_by"] for item in merged["findings"]] == [
-        ["correctness", "security"], ["correctness"], ["concurrency"],
-    ]
+    assert len(merged["findings"]) == 4
+    assert {item["finding"]: item["agreed_by"] for item in merged["findings"]} == {
+        "Expired cache": ["correctness"],
+        "Incorrect default": ["correctness"],
+        "Missing tenant guard": ["security"],
+        "Async race": ["concurrency"],
+    }

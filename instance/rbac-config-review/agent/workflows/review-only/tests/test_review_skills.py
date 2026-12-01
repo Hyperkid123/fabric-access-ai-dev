@@ -150,6 +150,10 @@ def test_context_builder_generates_a_fresh_skill_for_each_review_run(tmp_path, m
                                "title": "RHCLOUD-42 fix", "body": "Adds permission checks"})
         if args[:3] == ["gh", "pr", "diff"]:
             return "diff --git a/app.py b/app.py\n--- a/app.py\n+++ b/app.py\n@@ -1 +1 @@\n-old\n+new\n"
+        if args[3] == "diff" and "--raw" in args:
+            return f":100644 100644 {'a' * 40} {'b' * 40} M\0app.py\0"
+        if args[3] == "diff" and "--numstat" in args:
+            return "1\t1\tapp.py\0"
         raise AssertionError(args)
 
     monkeypatch.setattr(context, "run", run)
