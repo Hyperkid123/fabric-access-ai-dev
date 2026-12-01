@@ -20,13 +20,17 @@ const EXPECTED_SANDBOX = {
     FABRIC_JIRA_PROJECT: "RHCLOUD",
   },
   "rbac-config-review": {
+    AGENTS_CONFIG_PATH: reference("AGENTS_CONFIG_PATH"),
     FABRIC_JIRA_COMPONENT_ID_INSIGHTS_CHROME: reference("bot-jira-component-id-insights-chrome"),
   },
-  "rbac-project-coordinator": {},
+  "rbac-project-coordinator": {
+    AGENTS_CONFIG_PATH: reference("AGENTS_CONFIG_PATH"),
+  },
 };
 
-// The review component and Slack keys still supplied by App Interface.
+// The catalog, review component and Slack keys supplied by App Interface.
 const EXPECTED_KEYS = [
+  "AGENTS_CONFIG_PATH",
   "bot-jira-component-id-insights-chrome",
   "slack-webhook-url",
 ].sort();
@@ -79,4 +83,13 @@ test("every reference renders from synthetic data and a missing component key fa
     renderSandboxEnvironment(review.sandboxEnv, async () => withoutComponent),
     (error) => error.failure === "missing-key" && error.category === "configuration",
   );
+  const withoutCatalog = new Map(synthetic);
+  withoutCatalog.delete("AGENTS_CONFIG_PATH");
+  for (const name of ["rbac-config-review", "rbac-project-coordinator"]) {
+    const profile = profiles.find((item) => item.name === name);
+    await assert.rejects(
+      renderSandboxEnvironment(profile.sandboxEnv, async () => withoutCatalog),
+      (error) => error.failure === "missing-key" && error.category === "configuration",
+    );
+  }
 });

@@ -14,8 +14,6 @@ import subprocess
 import sys
 from pathlib import Path
 
-import yaml
-
 sys.path.insert(0, str(Path.cwd() / ".claude" / "skills"))
 sys.path.insert(0, str(Path.cwd() / "presets" / "shared" / "preflight"))
 
@@ -33,7 +31,7 @@ from coordinator_helpers import (  # noqa: E402
     comment_body,
     evaluate,
     bot_team_config,
-    bot_catalog_path,
+    load_bot_catalog,
     get_issue,
     implementation_children,
     linked_issues,
@@ -142,14 +140,8 @@ def call_write(tool: str, arguments: dict) -> dict:
 
 
 def bot_registry() -> dict:
-    """Load the bundled bot catalog used for coordinator routing."""
-    config_path = bot_catalog_path()
-    if not config_path.is_file():
-        raise ValueError(f"Bot catalog is unavailable: {config_path}")
-    try:
-        data = yaml.safe_load(config_path.read_text())
-    except yaml.YAMLError as error:
-        raise ValueError(f"Bot catalog YAML is invalid: {error}") from error
+    """Load the shared agent catalog used for coordinator routing."""
+    data = load_bot_catalog()
     if not isinstance(data, dict) or not isinstance(data.get("agents"), dict):
         raise ValueError("Bot catalog must contain an agents mapping")
     return data

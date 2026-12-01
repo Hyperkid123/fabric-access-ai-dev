@@ -77,7 +77,9 @@ Jira follow-up issues use the team that owns the target repository in
 `inventory-api`, and Console - Framework for `insights-chrome`. The catalog
 defines each team's Jira project, Team ID, field, and labels. The Chrome
 component ID remains deployment supplied. Set `AGENTS_CONFIG_PATH` to an
-absolute path available to the bot process to override the bundled catalog.
+absolute local file path or a GitLab `/-/blob/` or `/-/raw/` file URL
+to override the bundled catalog. GitLab access uses the authenticated Git
+transport; URL-encode slashes in branch names.
 
 The per-repository settings in this file are:
 - **`related`** (optional): GitHub repositories whose pinned source may help

@@ -11,17 +11,19 @@ from functools import lru_cache
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
-import yaml
 from jira_mcp import jira_call
+from fabric_agent_catalog import CatalogError, load_catalog
 
 
 BOT_CATALOG_PATH = Path(__file__).resolve().parents[2] / "shared-agents.yaml"
 
 
-def bot_catalog_path() -> Path:
-    """Use the configured catalog path, or the bundled catalog by default."""
-    configured = os.environ.get("AGENTS_CONFIG_PATH", "").strip()
-    return Path(configured) if configured else BOT_CATALOG_PATH
+def load_bot_catalog() -> dict:
+    """Read the configured catalog, or the bundled catalog by default."""
+    try:
+        return load_catalog(BOT_CATALOG_PATH)
+    except CatalogError as error:
+        raise ValueError("Bot catalog is unavailable or invalid") from error
 
 
 def load_project_repos() -> dict:
@@ -38,11 +40,7 @@ def load_project_repos() -> dict:
 
 def bot_team_config(bot_id: str) -> dict:
     """Read a bot's Jira team identity from the shared bot catalog."""
-    path = bot_catalog_path()
-    try:
-        catalog = yaml.safe_load(path.read_text(encoding="utf-8"))
-    except (OSError, yaml.YAMLError) as error:
-        raise ValueError(f"Bot catalog is unavailable or invalid: {path}") from error
+    catalog = load_bot_catalog()
     agents = catalog.get("agents") if isinstance(catalog, dict) else None
     bot = agents.get(bot_id) if isinstance(agents, dict) else None
     refs = bot.get("teams") if isinstance(bot, dict) else None

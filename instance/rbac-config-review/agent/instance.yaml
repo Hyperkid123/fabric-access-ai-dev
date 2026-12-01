@@ -15,6 +15,7 @@ env:
 # Chrome component ID remains a deployment setting.
 sandbox:
   env:
+    AGENTS_CONFIG_PATH: "${{ secret('fabric-access-rehor', 'AGENTS_CONFIG_PATH') }}"
     FABRIC_JIRA_COMPONENT_ID_INSIGHTS_CHROME: "${{ secret('fabric-access-rehor', 'bot-jira-component-id-insights-chrome') }}"
 preflights:
   - id: fabric-review-queue

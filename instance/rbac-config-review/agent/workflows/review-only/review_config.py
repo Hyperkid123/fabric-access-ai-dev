@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-import os
 import re
+import sys
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
@@ -32,15 +32,17 @@ def environment_variable_name(value: object) -> str | None:
 
 def bot_catalog() -> dict:
     """Load the shared agent and team catalog."""
-    configured = os.environ.get("AGENTS_CONFIG_PATH", "").strip()
-    path = Path(configured) if configured else BOT_CATALOG_PATH
+    loader_dir = str(BOT_CATALOG_PATH.parent / "workflows" / "project-coordinator")
+    if loader_dir not in sys.path:
+        sys.path.insert(0, loader_dir)
     try:
-        data = yaml.safe_load(path.read_text(encoding="utf-8"))
-    except (OSError, yaml.YAMLError) as exc:
-        raise ReviewConfigError(f"Cannot read bot team catalog: {path}") from exc
-    if not isinstance(data, dict):
-        raise ReviewConfigError("Bot catalog must be a mapping")
-    return data
+        from fabric_agent_catalog import CatalogError, load_catalog
+    except ImportError as exc:
+        raise ReviewConfigError("Cannot read bot team catalog") from exc
+    try:
+        return load_catalog(BOT_CATALOG_PATH)
+    except CatalogError as exc:
+        raise ReviewConfigError("Cannot read bot team catalog") from exc
 
 
 def team_config(team: object, team_ref: str) -> dict:
