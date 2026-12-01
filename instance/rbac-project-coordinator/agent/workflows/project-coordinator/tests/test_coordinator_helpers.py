@@ -148,8 +148,7 @@ def jira_store(monkeypatch):
     add_planner_comment(control, [first], {
         "RHCLOUD-102": {"phase": "phase:01", "repository": "rbac-config"},
     })
-    monkeypatch.setenv("BOT_COORDINATOR_JIRA_BOT_ID", "jira-bot")
-    monkeypatch.setenv("BOT_COORDINATOR_JIRA_APPROVER_IDS", "reviewer")
+    monkeypatch.setattr(coordinator, "coordinator_bot_id", lambda: "jira-bot")
     store = {item["key"]: item for item in (control, first, parent)}
     writes = []
 
@@ -334,14 +333,9 @@ def test_approval_applies_refinement_from_original_snapshot_and_resumes(jira_sto
     add_planner_comment(control, [ticket], {
         ticket_key: {"phase": "phase:01", "repository": "rbac-config", "lane": "agent"},
     }, diff=[{"id": "D1", "ticket_id": ticket_key, "operation": "refine"}], tickets=[planned])
-    approval = {"id": "500", "author": {"account_id": "unlisted"}, "body": "COORDINATOR: approve all"}
+    approval = {"id": "500", "author": {"account_id": "reviewer"}, "body": "COORDINATOR: approve all"}
     control["fields"]["comment"]["comments"].append(approval)
     request = {"control_key": control["key"], "request_comment_id": "500"}
-    with pytest.raises(ValueError, match="not authorized"):
-        actions.approve_setup(request, CONFIG)
-    assert not writes
-
-    approval["author"]["account_id"] = "reviewer"
     set_labels = actions.set_labels
     with monkeypatch.context() as patch:
         def unavailable(*_):

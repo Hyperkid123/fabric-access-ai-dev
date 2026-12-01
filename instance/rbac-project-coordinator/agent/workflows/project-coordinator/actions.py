@@ -38,7 +38,6 @@ from coordinator_helpers import (  # noqa: E402
     implementation_children,
     linked_issues,
     is_coordination_feedback,
-    is_authorized_approver,
     is_bot_authored,
     is_own_comment,
     is_assigned,
@@ -290,8 +289,6 @@ def approved_diff_selection(control: dict, approval_comment_id: str, planner_pla
     ]
     if len(plan_positions) != 1 or len(approval_positions) != 1 or plan_positions[0] >= approval_positions[0]:
         raise ValueError("Approval must follow the latest planner package")
-    if not is_authorized_approver(items[approval_positions[0]]):
-        raise ValueError("Jira commenter is not authorized to approve coordinator changes")
     diff_ids = {
         str(item.get("id")) for item in planner_plan.get("diff", [])
         if isinstance(item, dict) and re.fullmatch(r"D[1-9][0-9]*", str(item.get("id") or ""))
@@ -299,7 +296,7 @@ def approved_diff_selection(control: dict, approval_comment_id: str, planner_pla
     approvals = set()
     approval_re = re.compile(r"^COORDINATOR:\s*approve(?:\s+(all|D[1-9][0-9]*(?:,D[1-9][0-9]*)*))?\s*$", re.IGNORECASE)
     for item in items[plan_positions[0] + 1:approval_positions[0] + 1]:
-        if not is_coordination_feedback(item) or not is_authorized_approver(item):
+        if not is_coordination_feedback(item):
             continue
         lines = comment_body(item).strip().splitlines()
         if not lines:
@@ -687,8 +684,6 @@ def request_comment(
         raise ValueError("Coordinator-authored comments cannot authorize actions")
     if not is_coordination_feedback(item):
         raise ValueError("Coordinator actions require a first-line COORDINATOR: comment")
-    if not is_authorized_approver(item):
-        raise ValueError("Jira commenter is not authorized to approve coordinator changes")
     if not re.search(command_pattern, body, re.IGNORECASE):
         raise ValueError(f"User comment does not contain {requirement}")
     return item

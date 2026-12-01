@@ -97,9 +97,7 @@ def jira(planner, coordinator, monkeypatch, tmp_path):
 
     monkeypatch.setattr(planner, "get_issue", get_issue)
     monkeypatch.setattr(planner, "search_all", lambda jql, *_args, **_kwargs: list(store.values()))
-    monkeypatch.setenv("BOT_COORDINATOR_JIRA_BOT_ID", "jira-bot")
-    monkeypatch.setattr(coordinator, "sandbox_jira_bot_id", lambda _endpoint: "jira-bot")
-    monkeypatch.delenv("REHOR_INPUT_SOURCE", raising=False)
+    monkeypatch.setattr(coordinator, "coordinator_bot_id", lambda: "jira-bot")
     monkeypatch.setenv("FABRIC_TEAM_FIELD_ID", TEAM_FIELD)
     monkeypatch.setenv("BOT_LABEL", CONTROL_LABEL)
     monkeypatch.setenv("BOT_TEAM_FIELD_ID", TEAM_FIELD)

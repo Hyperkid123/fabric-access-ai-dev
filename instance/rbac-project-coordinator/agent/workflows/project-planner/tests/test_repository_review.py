@@ -15,7 +15,6 @@ COORDINATOR_DIR = PLANNER_DIR.parent / "project-coordinator"
 
 @pytest.fixture
 def modules(monkeypatch):
-    monkeypatch.setenv("BOT_COORDINATOR_JIRA_BOT_ID", "jira-bot")
     jira = types.ModuleType("jira_mcp")
     jira.jira_call = lambda *_args, **_kwargs: None
     jira.jira_cleanup = lambda: None
@@ -25,6 +24,8 @@ def modules(monkeypatch):
     names = ("coordinator_helpers", "actions", "plan_contract", "repository_review", "planner")
     for name in names:
         monkeypatch.delitem(sys.modules, name, raising=False)
+    coordinator = importlib.import_module("coordinator_helpers")
+    monkeypatch.setattr(coordinator, "coordinator_bot_id", lambda: "jira-bot")
     return importlib.import_module("planner"), importlib.import_module("actions")
 
 
