@@ -59,9 +59,11 @@ in the legacy runner. Select the entry with `role: implementation` and a Jira
 trigger, then match the repository against `repositories[].name`. When
 `trigger.use_repository_label` is true, the coordinator adds that repository's
 `repositories[].jira[].labels` plus the agent's `trigger.jira.labels` to the
-ticket. Require both the configured agent trigger and a matching configured
-repository label before claiming or implementing a Jira issue, including an
-investigation candidate. Do not infer repository ownership or labels from a ticket summary.
+ticket. A `needs-investigation` ticket may be claimed and investigated before
+its repository is known. Before implementation, require both the configured
+agent trigger and a matching configured repository label. If investigation
+cannot identify the repository, report the missing information. Do not infer
+repository ownership or labels from a ticket summary alone.
 
 Add the mapped labels to an existing implementation ticket once the plan has
 at least a defined first phase and its dependencies are clear, and the ticket

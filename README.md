@@ -108,10 +108,11 @@ The dispatcher's coordinator preflight still requires literal `project`,
 `teamFieldId`, and `implementationLabel` parameters in
 `instance/rbac-project-coordinator/agent/instance.yaml`; keep them aligned with
 the catalog. The review and implementation preflights also retain their
-literal trigger labels. With `use_repository_label: true`, a Jira issue must
-carry both the implementation agent's trigger label and a matching configured
-repository label, such as `repo:insights-rbac`. The coordinator applies both
-when it dispatches an approved ticket.
+literal trigger labels. With `use_repository_label: true`, implementation
+requires both the agent's trigger label and a matching configured repository
+label, such as `repo:insights-rbac`. A `needs-investigation` ticket can start
+an investigation before the repository is known. The coordinator applies both
+labels when it dispatches an approved implementation ticket.
 Its canonical copy is
 `/Users/lpichler/Projects/ddr-context/dev-bots/shared-agents.yaml`; the copy under
 `instance/` is bundled into the Fabric bot image. Repository scope is per bot,
