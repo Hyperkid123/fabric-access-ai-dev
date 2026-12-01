@@ -9,38 +9,26 @@ image:
 env:
   BOT_INSTANCE_ID: Bob a Bot
   BOT_LABEL: dev-bot-coordinator
-  BOT_IMPLEMENTATION_LABEL: hcc-ai-platform-accessmanagement
-  BOT_JIRA_PROJECT: RHCLOUD
-  BOT_TEAM_FIELD_ID: customfield_10001
   BOT_INCLUDE_BACKLOG: 'true'
   BOT_CONFIG_PATH: instance/rbac-project-coordinator
   BOT_EXECUTION_ENGINE: coordinator
   # The private runner rewrites this Git host to the authenticated services
   # gateway. No additional sandbox egress is needed.
   BOT_PLANNER_DOCS_BASE_URL: https://gitlab.cee.redhat.com/project-kessel/ddr-context/
-# Vault-sourced Jira project and Team field settings, rendered from the
-# tier-2 `fabric-access-rehor` Kubernetes Secret (app-interface MR
-# !220723). The dispatcher preflight consumes the same two settings
-# directly: `with.project` and `with.teamFieldId` below carry per-entry
-# secret references rendered immediately before the check runs (Rehor
-# #694). Each render reads the Secret fresh, so a rotation between the
-# preflight render and the sandbox launch is detected and the launch is
-# refused rather than silently mixing values. The public BOT_ literals
-# above remain the legacy-deployment source only: non-dispatcher runs and
-# the planner/actions use them outside the sandbox, while coordinator and
-# planner scripts require these FABRIC_ names in the sandbox (missing blocks
-# the run) and fall back to BOT_ only in legacy deployments.
+# Jira Team, project, labels, and agent routing come from the shared catalog.
 sandbox:
   env:
-    FABRIC_JIRA_PROJECT: "${{ secret('fabric-access-rehor', 'bot-jira-project') }}"
-    FABRIC_TEAM_FIELD_ID: "${{ secret('fabric-access-rehor', 'bot-team-field-id') }}"
+    AGENTS_CONFIG_PATH: "${{ secret('fabric-access-rehor', 'AGENTS_CONFIG_PATH') }}"
 preflights:
   - id: fabric-project-state
     with:
       controlLabel: dev-bot-coordinator
-      teamFieldId: "${{ secret('fabric-access-rehor', 'bot-team-field-id') }}"
+      # Keep this aligned with teams.console_access.jira_team_field_id in shared-agents.yaml.
+      teamFieldId: customfield_10001
+      # Preflight parameters must match the catalog until the dispatcher can
+      # resolve them directly from it.
       implementationLabel: hcc-ai-platform-accessmanagement
-      project: "${{ secret('fabric-access-rehor', 'bot-jira-project') }}"
+      project: RHCLOUD
       includeBacklog: true
 schedule:
   triggers:

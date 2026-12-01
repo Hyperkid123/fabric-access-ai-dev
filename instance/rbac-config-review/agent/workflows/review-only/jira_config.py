@@ -1,4 +1,4 @@
-"""Resolve per-repository Jira creation settings from deployment environment.
+"""Resolve Jira settings from the repository's catalog team.
 
 Resolution is consumed only in-process by the trusted `jira_create.py`
 helper. This module has no CLI: printing resolved settings would expose
@@ -7,13 +7,9 @@ Vault-backed values in tool output and transcripts.
 
 from __future__ import annotations
 
-import json
 import os
-import re
 
-from review_config import ReviewConfigError, environment_variable_name, load_config
-
-_TEAM_FIELD = re.compile(r"^customfield_[0-9]+$")
+from review_config import ReviewConfigError, repository_team_config, environment_variable_name, load_config
 
 # Sandbox deliveries use nonreserved FABRIC_ names (Vault-sourced via the
 # dispatcher's sandbox.env secret rendering); legacy deployments still supply
@@ -74,51 +70,18 @@ def resolve(repo_key: str, target_repository: str,
             raise ReviewConfigError(f"Required Jira setting is unavailable for {repo_key}: {name}")
         return value
 
-    project = required("project_env")
-    team_id = required("team_id_env")
-    team_name = required("team_name_env")
+    team = repository_team_config(target_repository)
     component_id = required("component_id_env") if "component_id_env" in profile else None
     if component_id is not None and not component_id.isdigit():
         raise ReviewConfigError(f"Invalid Jira component ID for {repo_key}")
-    labels_name = environment_variable_name(profile.get("labels_env"))
-    if labels_name is None:
-        raise ReviewConfigError(f"Invalid Jira environment reference for {repo_key}: labels_env")
-    # Labels are optional in legacy deployments (absent means no labels); in
-    # the sandbox a configured labels delivery must be present, so an absent
-    # value raises inside _lookup instead of silently defaulting to [].
-    labels_text = _lookup(env, labels_name)
-    if not labels_text and not _sandbox_mode(env):
-        labels_text = "[]"
-    try:
-        labels = json.loads(labels_text)
-    except json.JSONDecodeError as exc:
-        raise ReviewConfigError("Jira labels must be a JSON array of strings") from exc
-    if (not isinstance(labels, list)
-            or any(not isinstance(label, str) or not label.strip() for label in labels)
-            or len(labels) != len(set(labels))):
-        raise ReviewConfigError("Jira labels must be a unique JSON array of non-empty strings")
-    labels = [label.strip() for label in labels]
-    if len(labels) != len(set(labels)):
-        raise ReviewConfigError("Jira labels must be unique after trimming whitespace")
-    team_field_name = environment_variable_name(jira.get("team_field_env"))
-    team_field = ""
-    if team_field_name is not None:
-        # Vault-sourced Team field: required by name in the sandbox (a
-        # missing delivery raises in _lookup); the legacy BOT_ alias and the
-        # public literal team_field below apply only outside the sandbox.
-        team_field = _lookup(env, team_field_name)
-    if not team_field:
-        team_field = jira.get("team_field") if isinstance(jira.get("team_field"), str) else ""
-    if not _TEAM_FIELD.fullmatch(team_field):
-        raise ReviewConfigError(f"Invalid Jira Team field for {repo_key}")
     resolved = {
         "repo_key": repo_key,
         "target_repository": target_repository,
-        "project": project,
-        "team_field": team_field,
-        "team_id": team_id,
-        "team_name": team_name,
-        "labels": labels,
+        "project": team["jira-project"],
+        "team_field": team["jira_team_field_id"],
+        "team_id": team["jira_team_id"],
+        "team_name": team["name"],
+        "labels": list(team["jira_labels"]),
     }
     if component_id is not None:
         resolved["component_id"] = component_id

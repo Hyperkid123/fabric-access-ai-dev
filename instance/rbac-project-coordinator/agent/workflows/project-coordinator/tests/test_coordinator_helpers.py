@@ -19,8 +19,8 @@ sys.modules.setdefault("jira_mcp", jira_stub)
 import actions  # noqa: E402
 import coordinator_helpers as coordinator  # noqa: E402
 
-TEAM_FIELD = "customfield_12345"
-TEAM_ID = "42"
+TEAM_FIELD = "customfield_10001"
+TEAM_ID = "b3a2bba6-3493-446f-aa14-a58d8b2334b8"
 CONFIG = ("dev-bot-coordinator", TEAM_FIELD, "hcc-ai-platform-accessmanagement")
 
 
@@ -279,10 +279,6 @@ def test_approved_setup_labels_and_starts_implementation_without_issue_links(jir
             + "\n```\n\nPlanner request comment: 698"
         ),
     })
-    monkeypatch.setattr(actions, "review_context", lambda: {
-        "review_label": "dev-bot-review",
-        "repositories": {"insights-rbac": {"dev-bot-labels": ["repo:insights-rbac", CONFIG[2]]}},
-    })
     monkeypatch.setattr(actions, "load_project_repos", lambda: {"insights-rbac": {}})
 
     result = actions.approve_setup(
@@ -359,7 +355,6 @@ def test_review_label_is_added_to_matching_open_prs_only(jira_store, monkeypatch
     store, _ = jira_store
     child = store["RHCLOUD-102"]
     child["fields"]["labels"].extend(["repo:rbac-config", CONFIG[2]])
-    monkeypatch.setattr(actions, "review_context", lambda: {"review_label": "dev-bot-review", "repositories": {}})
     monkeypatch.setattr(actions, "load_project_repos", lambda: {
         "rbac-config": {"upstream": "https://github.com/project-kessel/rbac-config.git"},
     })
@@ -456,99 +451,111 @@ def test_coordinator_comment_requires_footer_suggestions(jira_store):
     assert not any(name == "jira_add_comment" for name, _ in writes)
 
 
-def test_fabric_setting_prefers_sandbox_name(monkeypatch):
-    monkeypatch.setenv("FABRIC_TEAM_FIELD_ID", TEAM_FIELD)
-    monkeypatch.setenv("BOT_TEAM_FIELD_ID", "customfield_999999")
-    assert coordinator.fabric_setting("TEAM_FIELD_ID") == TEAM_FIELD
+def test_bot_team_settings_come_from_catalog(monkeypatch):
+    monkeypatch.setenv("FABRIC_TEAM_FIELD_ID", "customfield_999999")
+    monkeypatch.setenv("BOT_TEAM_FIELD_ID", "customfield_888888")
+    team = coordinator.bot_team_config("rbac-project-coordinator")
+    assert team == {
+        "name": "Console - Access",
+        "jira_team_id": TEAM_ID,
+        "jira_team_field_id": TEAM_FIELD,
+        "jira-project": "RHCLOUD",
+        "jira_labels": [],
+    }
 
 
-def test_fabric_setting_falls_back_to_legacy_bot_name(monkeypatch):
-    monkeypatch.delenv("REHOR_INPUT_SOURCE", raising=False)
-    monkeypatch.delenv("FABRIC_TEAM_FIELD_ID", raising=False)
-    monkeypatch.setenv("BOT_TEAM_FIELD_ID", TEAM_FIELD)
-    assert coordinator.fabric_setting("TEAM_FIELD_ID") == TEAM_FIELD
+@pytest.mark.parametrize("refs", [[], ["missing"], ["first", "second"]])
+def test_coordinator_rejects_missing_or_ambiguous_team_references(monkeypatch, tmp_path, refs):
+    catalog = tmp_path / "shared-agents.yaml"
+    catalog.write_text(json.dumps({"teams": {}, "agents": {"rbac-project-coordinator": {"teams": refs}}}))
+    monkeypatch.setattr(coordinator, "BOT_CATALOG_PATH", catalog)
+    monkeypatch.delenv("AGENTS_CONFIG_PATH", raising=False)
+    with pytest.raises(ValueError, match="team"):
+        coordinator.bot_team_config("rbac-project-coordinator")
 
 
-def test_fabric_setting_empty_when_neither_name_is_set(monkeypatch):
-    monkeypatch.delenv("FABRIC_TEAM_FIELD_ID", raising=False)
-    monkeypatch.delenv("BOT_TEAM_FIELD_ID", raising=False)
-    assert coordinator.fabric_setting("TEAM_FIELD_ID") == ""
+def test_coordinator_uses_configured_catalog_path(monkeypatch, tmp_path):
+    catalog = tmp_path / "catalog.yaml"
+    catalog.write_text(json.dumps({
+        "teams": {"other": {"name": "Other", "jira_team_id": "123", "jira_team_field_id": "customfield_9",
+                            "jira-project": "SYNTH", "jira_labels": []}},
+        "agents": {"rbac-project-coordinator": {"teams": ["other"]}},
+    }))
+    monkeypatch.setenv("AGENTS_CONFIG_PATH", str(catalog))
+    assert coordinator.bot_team_config("rbac-project-coordinator")["jira_team_id"] == "123"
+    assert "rbac-project-coordinator" in actions.bot_registry()["agents"]
+    monkeypatch.setenv("AGENTS_CONFIG_PATH", str(tmp_path / "missing.yaml"))
+    with pytest.raises(ValueError, match="unavailable or invalid"):
+        coordinator.bot_team_config("rbac-project-coordinator")
 
 
-def test_fabric_setting_jira_project_prefers_sandbox_name(monkeypatch):
-    monkeypatch.setenv("FABRIC_JIRA_PROJECT", "SYNTH")
-    monkeypatch.setenv("BOT_JIRA_PROJECT", "LEGACY")
-    assert coordinator.fabric_setting("JIRA_PROJECT") == "SYNTH"
-    monkeypatch.delenv("FABRIC_JIRA_PROJECT", raising=False)
-    assert coordinator.fabric_setting("JIRA_PROJECT") == "LEGACY"
+def test_coordinator_routes_to_jira_implementation_with_multiple_implementation_roles():
+    registry = actions.bot_registry()["agents"]
+    assert registry["rbac-config-pr-label"]["role"] == "implementation"
+    assert actions.implementation_bot() == registry["rbac-config"]
+    assert actions.repository_handoff_labels(["insights-rbac"], CONFIG[2]) == [
+        CONFIG[2], "repo:insights-rbac",
+    ]
+    with pytest.raises(ValueError, match="does not handle"):
+        actions.repository_handoff_labels(["insights-chrome"], CONFIG[2])
 
 
-def test_require_config_reads_fabric_team_field_id(monkeypatch):
+def test_handoff_requires_configured_trigger_and_repository_labels(monkeypatch):
+    registry = actions.bot_registry()
+    agent = registry["agents"]["rbac-config"]
+    agent["trigger"]["jira"]["labels"] = ["new-trigger"]
+    monkeypatch.setattr(actions, "bot_registry", lambda: registry)
+    monkeypatch.setenv("BOT_LABEL", "dev-bot-coordinator")
+    monkeypatch.setenv("BOT_IMPLEMENTATION_LABEL", "outdated-trigger")
+    assert actions.require_config()[2] == "new-trigger"
+    assert actions.repository_handoff_labels(["insights-rbac"], "new-trigger") == [
+        "new-trigger", "repo:insights-rbac",
+    ]
+    team_repositories = registry["teams"]["console_access"]["repositories"]
+    registry["teams"]["console_access"]["repositories"] = [
+        repo for repo in team_repositories if repo["name"] != "insights-rbac"
+    ]
+    with pytest.raises(ValueError, match="Coordinator team does not handle"):
+        actions.repository_handoff_labels(["insights-rbac"], "new-trigger")
+    registry["teams"]["console_access"]["repositories"] = team_repositories
+    agent["repositories"][0]["jira"][0]["labels"] = []
+    with pytest.raises(ValueError, match="valid labels"):
+        actions.repository_handoff_labels(["insights-rbac"], "new-trigger")
+
+
+def test_created_ticket_uses_catalog_team_labels(jira_store, monkeypatch):
+    store, writes = jira_store
+    team = {**coordinator.bot_team_config("rbac-project-coordinator"), "jira_labels": ["team-label"]}
+    monkeypatch.setattr(actions, "bot_team_config", lambda _bot: team)
+    result = actions.create_from_proposal(
+        store["RHCLOUD-101"],
+        {"id": "P-1", "summary": "Test", "description": "Test", "phase": "phase:01"},
+        "1", "1", CONFIG, siblings=[], parent_issue=store["RHCLOUD-100"],
+    )
+    assert result["created"] is True
+    create = next(args for name, args in writes if name == "jira_create_issue")
+    assert create["project_key"] == "RHCLOUD"
+    assert "team-label" in json.loads(create["additional_fields"])["labels"]
+
+
+def test_require_config_uses_catalog_team_without_team_environment(monkeypatch):
     monkeypatch.setenv("BOT_LABEL", "dev-bot-coordinator")
     monkeypatch.setenv("BOT_IMPLEMENTATION_LABEL", "hcc-ai-platform-accessmanagement")
-    monkeypatch.setenv("FABRIC_TEAM_FIELD_ID", TEAM_FIELD)
+    monkeypatch.delenv("FABRIC_TEAM_FIELD_ID", raising=False)
     monkeypatch.delenv("BOT_TEAM_FIELD_ID", raising=False)
     assert actions.require_config() == CONFIG
 
 
-def test_require_config_keeps_legacy_bot_team_field_id(monkeypatch):
+def test_require_config_does_not_need_team_environment_values(monkeypatch):
     monkeypatch.setenv("BOT_LABEL", "dev-bot-coordinator")
     monkeypatch.setenv("BOT_IMPLEMENTATION_LABEL", "hcc-ai-platform-accessmanagement")
-    monkeypatch.delenv("FABRIC_TEAM_FIELD_ID", raising=False)
-    monkeypatch.setenv("BOT_TEAM_FIELD_ID", TEAM_FIELD)
+    monkeypatch.setenv("REHOR_INPUT_SOURCE", "sandbox")
+    monkeypatch.setenv("FABRIC_TEAM_FIELD_ID", "customfield_999999")
+    monkeypatch.setenv("BOT_TEAM_FIELD_ID", "customfield_888888")
     assert actions.require_config() == CONFIG
 
 
-def test_require_config_rejects_missing_team_field(monkeypatch):
-    monkeypatch.setenv("BOT_LABEL", "dev-bot-coordinator")
-    monkeypatch.setenv("BOT_IMPLEMENTATION_LABEL", "hcc-ai-platform-accessmanagement")
-    monkeypatch.delenv("FABRIC_TEAM_FIELD_ID", raising=False)
-    monkeypatch.delenv("BOT_TEAM_FIELD_ID", raising=False)
-    with pytest.raises(ValueError, match="required"):
-        actions.require_config()
-
-
-def test_fabric_setting_sandbox_requires_fabric_name(monkeypatch):
-    monkeypatch.setenv("REHOR_INPUT_SOURCE", "sandbox")
-    monkeypatch.delenv("FABRIC_TEAM_FIELD_ID", raising=False)
-    monkeypatch.setenv("BOT_TEAM_FIELD_ID", TEAM_FIELD)
-    with pytest.raises(ValueError, match="FABRIC_TEAM_FIELD_ID"):
-        coordinator.fabric_setting("TEAM_FIELD_ID")
-
-
-def test_fabric_setting_sandbox_uses_fabric_value(monkeypatch):
-    monkeypatch.setenv("REHOR_INPUT_SOURCE", "sandbox")
-    monkeypatch.setenv("FABRIC_TEAM_FIELD_ID", TEAM_FIELD)
-    monkeypatch.setenv("BOT_TEAM_FIELD_ID", "customfield_999999")
-    assert coordinator.fabric_setting("TEAM_FIELD_ID") == TEAM_FIELD
-
-
-def test_require_config_blocks_sandbox_without_fabric_team_field(monkeypatch):
-    monkeypatch.setenv("REHOR_INPUT_SOURCE", "sandbox")
-    monkeypatch.setenv("BOT_LABEL", "dev-bot-coordinator")
-    monkeypatch.setenv("BOT_IMPLEMENTATION_LABEL", "hcc-ai-platform-accessmanagement")
-    monkeypatch.delenv("FABRIC_TEAM_FIELD_ID", raising=False)
-    monkeypatch.setenv("BOT_TEAM_FIELD_ID", TEAM_FIELD)
-    with pytest.raises(ValueError, match="FABRIC_TEAM_FIELD_ID"):
-        actions.require_config()
-
-
-def test_require_config_accepts_sandbox_fabric_team_field(monkeypatch):
-    monkeypatch.setenv("REHOR_INPUT_SOURCE", "sandbox")
-    monkeypatch.setenv("BOT_LABEL", "dev-bot-coordinator")
-    monkeypatch.setenv("BOT_IMPLEMENTATION_LABEL", "hcc-ai-platform-accessmanagement")
-    monkeypatch.setenv("FABRIC_TEAM_FIELD_ID", TEAM_FIELD)
-    monkeypatch.delenv("BOT_TEAM_FIELD_ID", raising=False)
+def test_require_config_reads_both_triggers_from_catalog(monkeypatch):
+    monkeypatch.delenv("BOT_LABEL", raising=False)
+    monkeypatch.delenv("BOT_IMPLEMENTATION_LABEL", raising=False)
     assert actions.require_config() == CONFIG
-
-
-def test_main_reports_sandbox_missing_fabric_settings(monkeypatch):
-    monkeypatch.setenv("REHOR_INPUT_SOURCE", "sandbox")
-    monkeypatch.setenv("BOT_LABEL", "dev-bot-coordinator")
-    monkeypatch.setenv("BOT_IMPLEMENTATION_LABEL", "hcc-ai-platform-accessmanagement")
-    monkeypatch.setenv("BOT_JIRA_PROJECT", "RHCLOUD")
-    monkeypatch.setenv("BOT_TEAM_FIELD_ID", TEAM_FIELD)
-    monkeypatch.delenv("FABRIC_JIRA_PROJECT", raising=False)
-    monkeypatch.delenv("FABRIC_TEAM_FIELD_ID", raising=False)
-    with pytest.raises(ValueError, match="FABRIC_TEAM_FIELD_ID"):
-        actions.dispatch({"action": "set-state"})

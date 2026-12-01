@@ -1,0 +1,103 @@
+"""Catalog URLs use Git transport and the same data for all consumers."""
+
+import json
+import subprocess
+import sys
+import types
+from pathlib import Path
+
+import pytest
+
+WORKFLOW = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(WORKFLOW))
+sys.path.insert(0, str(WORKFLOW.parents[3] / "rbac-config-review" / "agent" / "workflows" / "review-only"))
+jira_stub = types.ModuleType("jira_mcp")
+jira_stub.jira_call = lambda *_args, **_kwargs: None
+jira_stub.jira_cleanup = lambda: None
+sys.modules.setdefault("jira_mcp", jira_stub)
+import fabric_agent_catalog as catalog  # noqa: E402
+
+URL = "https://example.invalid/example/project/-/blob/main/dev-bots/shared-agents.yaml"
+
+
+def git(repo, *args):
+    subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True)
+
+
+@pytest.fixture
+def git_catalog(tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git(repo, "init", "--initial-branch=main")
+    path = repo / "dev-bots" / "shared-agents.yaml"
+    path.parent.mkdir()
+    content = {
+        "teams": {"access": {"name": "Access", "jira_team_id": "team-1",
+                               "jira_team_field_id": "customfield_10001", "jira-project": "RHCLOUD",
+                               "jira_labels": [], "repositories": [{"name": "insights-rbac"}]}},
+        "agents": {"rbac-project-coordinator": {"teams": ["access"]},
+                   "rbac-config-review": {"teams": ["access"]}},
+    }
+    path.write_text(json.dumps(content), encoding="utf-8")
+    git(repo, "add", "dev-bots/shared-agents.yaml")
+    git(repo, "-c", "user.name=Test", "-c", "user.email=test@example.test", "-c", "commit.gpgsign=false",
+        "commit", "-m", "fixture")
+    original = catalog._git
+    fetches = []
+
+    def local_git(directory, *args):
+        if "fetch" in args:
+            fetches.append(args)
+            assert args[-2:] == ("https://example.invalid/example/project.git", "main")
+            git(directory, "-c", "protocol.file.allow=always", "fetch", "--no-tags", "--depth=1", "--", str(repo), "main")
+            return b""
+        return original(directory, *args)
+
+    catalog._gitlab_content.cache_clear()
+    monkeypatch.setattr(catalog, "_git", local_git)
+    monkeypatch.setenv("AGENTS_CONFIG_PATH", URL)
+    yield content, fetches
+    catalog._gitlab_content.cache_clear()
+
+
+def test_gitlab_catalog_is_used_by_coordinator_registry_and_review(git_catalog):
+    import actions
+    import coordinator_helpers
+    import review_config
+
+    content, fetches = git_catalog
+    assert coordinator_helpers.bot_team_config("rbac-project-coordinator")["jira_team_id"] == "team-1"
+    assert actions.bot_registry() == content
+    assert review_config.repository_team_config("project-kessel/insights-rbac")["jira_team_id"] == "team-1"
+    assert len(fetches) == 1
+
+
+@pytest.mark.parametrize("kind", ["blob", "raw"])
+def test_gitlab_file_url_formats(kind):
+    value = URL.replace("/-/blob/", f"/-/{kind}/") + "?ref_type=heads"
+    assert catalog.gitlab_location(value) == (
+        "https://example.invalid/example/project.git", "main", "dev-bots/shared-agents.yaml")
+    assert catalog.gitlab_location(value.replace("/main/", "/feature%2Fone/"))[1] == "feature/one"
+
+
+@pytest.mark.parametrize("url", [
+    "http://example.invalid/a/b/-/raw/main/file.yaml",
+    "https://user@example.invalid/a/b/-/blob/main/file.yaml",
+    "https://example.invalid:8443/a/b/-/blob/main/file.yaml",
+    "https://example.invalid/a/b/-/raw/main/../file.yaml",
+    "https://example.invalid/a/b/-/raw/main/file.yaml?token=secret",
+    "https://example.invalid/a/b/-/raw/-bad/file.yaml",
+])
+def test_gitlab_url_rejects_unsafe_or_ambiguous_locations(url):
+    with pytest.raises(catalog.CatalogError):
+        catalog.gitlab_location(url)
+
+
+def test_unavailable_gitlab_does_not_fall_back_to_bundled_catalog(tmp_path, monkeypatch):
+    catalog._gitlab_content.cache_clear()
+    monkeypatch.setenv("AGENTS_CONFIG_PATH", URL)
+    monkeypatch.setattr(catalog, "_git", lambda *_args: (_ for _ in ()).throw(catalog.CatalogError("failed")))
+    bundled = tmp_path / "bundled.yaml"
+    bundled.write_text("agents: {}")
+    with pytest.raises(catalog.CatalogError):
+        catalog.load_catalog(bundled)

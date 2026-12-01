@@ -20,25 +20,18 @@ import jira_create  # noqa: E402
 
 RBAC_TARGET = "project-kessel/insights-rbac"
 CHROME_TARGET = "RedHatInsights/insights-chrome"
-TEAM_FIELD = "customfield_424242"
+TEAM_FIELD = "customfield_10001"
+TEAM_ID = "b3a2bba6-3493-446f-aa14-a58d8b2334b8"
+TEAM_NAME = "Console - Access"
+FRAMEWORK_ID = "ae9633ff-0523-49b5-b99b-16342fc5a327"
+FRAMEWORK_NAME = "Console - Framework"
 BROWSE_URL = "https://jira.example.com/browse/SYNTH-123"
 REST_URL = "https://jira.example.com/rest/api/2/issue/12345"
 
-FABRIC_ENV = {
-    "FABRIC_TEAM_FIELD_ID": TEAM_FIELD,
-    "FABRIC_JIRA_PROJECT_INSIGHTS_RBAC": "SYNTH",
-    "FABRIC_JIRA_TEAM_ID_INSIGHTS_RBAC": "team-1",
-    "FABRIC_JIRA_TEAM_NAME_INSIGHTS_RBAC": "Synthetic Access",
-    "FABRIC_JIRA_LABELS_INSIGHTS_RBAC": '["synthetic-label"]',
-}
+FABRIC_ENV = {}
 
 CHROME_ENV = {
-    "FABRIC_TEAM_FIELD_ID": TEAM_FIELD,
-    "FABRIC_JIRA_PROJECT_INSIGHTS_CHROME": "SYNTH",
-    "FABRIC_JIRA_TEAM_ID_INSIGHTS_CHROME": "team-2",
-    "FABRIC_JIRA_TEAM_NAME_INSIGHTS_CHROME": "Synthetic Framework",
     "FABRIC_JIRA_COMPONENT_ID_INSIGHTS_CHROME": "12345",
-    "FABRIC_JIRA_LABELS_INSIGHTS_CHROME": "[]",
 }
 
 # Canary values a malicious or misbehaving shared client might try to echo
@@ -117,7 +110,7 @@ def happy_responses():
     return {
         "jira_search": {"issues": [], "total": 0},
         "jira_get_field_options": [
-            {"id": "team-1", "value": "Synthetic Access"}
+            {"id": TEAM_ID, "value": TEAM_NAME}
         ],
         "jira_create_issue": {
             "message": "Issue created successfully",
@@ -130,7 +123,7 @@ def happy_responses():
         "jira_get_issue": {
             "key": "SYNTH-123",
             "browse_url": BROWSE_URL,
-            TEAM_FIELD: {"value": "Synthetic Access", "name": "Team"},
+            TEAM_FIELD: {"value": TEAM_NAME, "name": "Team"},
         },
     }
 
@@ -158,14 +151,14 @@ def test_creates_issue_with_resolved_settings(monkeypatch, tmp_path):
     create_calls = fake.calls_for("jira_create_issue")
     assert len(create_calls) == 1
     args = create_calls[0]
-    assert args["project_key"] == "SYNTH"
+    assert args["project_key"] == "RHCLOUD"
     assert args["summary"] == "Synthetic follow-up summary"
     assert marker_for() in args["description"]
     assert args["issue_type"] == "Task"
     additional = json.loads(args["additional_fields"])
     assert additional == {
-        TEAM_FIELD: {"id": "team-1"},
-        "labels": ["synthetic-label"],
+        TEAM_FIELD: {"id": TEAM_ID},
+        "labels": [],
     }
     assert fake.cleaned_up
 
@@ -178,7 +171,7 @@ def test_field_options_receive_project_and_issue_type(monkeypatch, tmp_path):
     # Required on Server/DC, ignored on Cloud: always passed.
     assert option_calls[0] == {
         "field_id": TEAM_FIELD,
-        "project_key": "SYNTH",
+        "project_key": "RHCLOUD",
         "issue_type": "Task",
     }
 
@@ -193,7 +186,7 @@ def test_url_uses_browse_url_not_rest_endpoint(monkeypatch, tmp_path):
 def test_creates_chrome_issue_with_component(monkeypatch, tmp_path):
     responses = happy_responses()
     responses["jira_get_field_options"] = [
-        {"id": "team-2", "value": "Synthetic Framework"}
+        {"id": FRAMEWORK_ID, "value": FRAMEWORK_NAME}
     ]
     responses["jira_get_project_components"] = [
         {"id": "12345", "name": "Framework"}
@@ -203,7 +196,7 @@ def test_creates_chrome_issue_with_component(monkeypatch, tmp_path):
         # No browse_url from the server: the result must carry url null
         # instead of deriving one from the REST endpoint.
         "url": "https://jira.example.com/rest/api/2/issue/777",
-        TEAM_FIELD: {"value": {"id": "team-2", "title": "Synthetic Framework"},
+        TEAM_FIELD: {"value": {"id": FRAMEWORK_ID, "title": FRAMEWORK_NAME},
                      "name": "Team"},
     }
     responses["jira_create_issue"] = {
@@ -227,10 +220,28 @@ def test_creates_chrome_issue_with_component(monkeypatch, tmp_path):
     additional = json.loads(fake.calls_for("jira_create_issue")[0]
                             ["additional_fields"])
     assert additional == {
-        TEAM_FIELD: {"id": "team-2"},
-        "labels": [],
+        TEAM_FIELD: {"id": FRAMEWORK_ID},
+        "labels": ["platform-experience-services"],
         "components": [{"id": "12345"}],
     }
+
+
+def test_cross_repo_followup_uses_inventory_owner(monkeypatch, tmp_path):
+    target = "project-kessel/inventory-api"
+    team_id = "0565e73b-8086-4228-9d8e-58a35ae78984"
+    responses = happy_responses()
+    responses["jira_get_field_options"] = [{"id": team_id, "value": "Console - Kessel"}]
+    responses["jira_get_issue"][TEAM_FIELD] = {"value": "Console - Kessel", "name": "Team"}
+    fake = FakeJira(responses)
+    set_env(monkeypatch, {})
+    marker = marker_for(target=target)
+    request = write_request(tmp_path, target=target, marker_token=marker,
+                            target_repository=target, description=f"Follow-up {marker}.")
+    result = jira_create.run("insights-rbac", target, request, client=(fake, fake.cleanup))
+    assert result["created"] is True
+    args = fake.calls_for("jira_create_issue")[0]
+    assert args["project_key"] == "RHCLOUD"
+    assert json.loads(args["additional_fields"]) == {TEAM_FIELD: {"id": team_id}, "labels": []}
 
 
 def test_simplified_wrapper_field_name_is_not_the_team(monkeypatch, tmp_path):
@@ -240,7 +251,7 @@ def test_simplified_wrapper_field_name_is_not_the_team(monkeypatch, tmp_path):
     responses = happy_responses()
     responses["jira_get_issue"] = {
         "key": "SYNTH-123",
-        TEAM_FIELD: {"value": "Synthetic Access", "name": "Team"},
+        TEAM_FIELD: {"value": TEAM_NAME, "name": "Team"},
     }
     fake = FakeJira(responses)
     result = run_helper(monkeypatch, tmp_path, client=(fake, fake.cleanup))
@@ -267,7 +278,7 @@ def test_raw_select_shape_on_issue_verifies_by_id(monkeypatch, tmp_path):
     responses = happy_responses()
     responses["jira_get_issue"] = {
         "key": "SYNTH-123",
-        "fields": {TEAM_FIELD: {"id": "team-1", "value": "Synthetic Access"}},
+        "fields": {TEAM_FIELD: {"id": TEAM_ID, "value": TEAM_NAME}},
     }
     fake = FakeJira(responses)
     result = run_helper(monkeypatch, tmp_path, client=(fake, fake.cleanup))
@@ -325,7 +336,7 @@ def test_team_option_unconfirmed_fails_closed_before_create(monkeypatch, tmp_pat
 def test_team_name_mismatch_on_options_fails_closed(monkeypatch, tmp_path):
     responses = happy_responses()
     responses["jira_get_field_options"] = [
-        {"id": "team-1", "value": "Different Team"}
+        {"id": TEAM_ID, "value": "Different Team"}
     ]
     fake = FakeJira(responses)
     with pytest.raises(jira_create.HelperError) as excinfo:
@@ -344,7 +355,7 @@ def test_reference_issue_fallback_confirms_gh_team_field(monkeypatch, tmp_path):
         if "cf[" in arguments["jql"]:
             return {"issues": [
                 {"key": "SYNTH-50",
-                 TEAM_FIELD: {"value": {"id": "team-1"},
+                 TEAM_FIELD: {"value": {"id": TEAM_ID},
                               "name": "Team"}},
             ]}
         return {"issues": [], "total": 0}
@@ -366,7 +377,7 @@ def test_reference_issue_fallback_name_level_confirmation(monkeypatch, tmp_path)
         if "cf[" in arguments["jql"]:
             return {"issues": [
                 {"key": "SYNTH-50",
-                 TEAM_FIELD: {"value": "Synthetic Access", "name": "Team"}},
+                 TEAM_FIELD: {"value": TEAM_NAME, "name": "Team"}},
             ]}
         return {"issues": [], "total": 0}
 
@@ -389,7 +400,7 @@ def test_reference_issue_fallback_zero_results_fails_closed(monkeypatch, tmp_pat
 def test_component_missing_fails_closed_before_create(monkeypatch, tmp_path):
     responses = happy_responses()
     responses["jira_get_field_options"] = [
-        {"id": "team-2", "value": "Synthetic Framework"}
+        {"id": FRAMEWORK_ID, "value": FRAMEWORK_NAME}
     ]
     responses["jira_get_project_components"] = [{"id": "999", "name": "Other"}]
     fake = FakeJira(responses)
@@ -481,7 +492,7 @@ def test_create_without_key_fails_closed(monkeypatch, tmp_path):
 
 
 def test_missing_settings_fail_closed_without_client(monkeypatch, tmp_path):
-    set_env(monkeypatch, {})
+    set_env(monkeypatch, {"AGENTS_CONFIG_PATH": str(tmp_path / "missing.yaml")})
     request = write_request(tmp_path)
     with pytest.raises(jira_create.HelperError) as excinfo:
         jira_create.run("insights-rbac", RBAC_TARGET, request, client=None)
@@ -504,19 +515,14 @@ def test_unconfigured_profile_fails_closed(monkeypatch, tmp_path):
     assert excinfo.value.status == "profile_not_configured"
 
 
-def test_sandbox_requires_fabric_names(monkeypatch, tmp_path):
-    env = {
-        "BOT_TEAM_FIELD_ID": TEAM_FIELD,
-        "BOT_JIRA_PROJECT_INSIGHTS_RBAC": "SYNTH",
-        "BOT_JIRA_TEAM_ID_INSIGHTS_RBAC": "team-1",
-        "BOT_JIRA_TEAM_NAME_INSIGHTS_RBAC": "Synthetic Access",
-        "BOT_JIRA_LABELS_INSIGHTS_RBAC": "[]",
-        "REHOR_INPUT_SOURCE": "sandbox",
-    }
-    set_env(monkeypatch, env)
-    request = write_request(tmp_path)
+def test_sandbox_requires_chrome_component(monkeypatch, tmp_path):
+    set_env(monkeypatch, {"BOT_JIRA_COMPONENT_ID_INSIGHTS_CHROME": "12345", "REHOR_INPUT_SOURCE": "sandbox"})
+    marker = marker_for(repo_key="insights-chrome", target=CHROME_TARGET)
+    request = write_request(tmp_path, repo_key="insights-chrome", target=CHROME_TARGET,
+                            target_repository=CHROME_TARGET, marker_token=marker,
+                            description=f"Chrome description containing {marker}.")
     with pytest.raises(jira_create.HelperError) as excinfo:
-        jira_create.run("insights-rbac", RBAC_TARGET, request)
+        jira_create.run("insights-chrome", CHROME_TARGET, request)
     assert excinfo.value.status == "config_missing"
 
 
@@ -689,7 +695,7 @@ def test_malicious_result_payload_never_echoed(monkeypatch, tmp_path, capsys):
     responses["jira_get_issue"] = {
         "key": "SYNTH-123",
         "browse_url": BROWSE_URL,
-        TEAM_FIELD: {"value": "Synthetic Access", "name": "Team"},
+        TEAM_FIELD: {"value": TEAM_NAME, "name": "Team"},
         "echo": CANARIES[0],
     }
     fake = FakeJira(responses)

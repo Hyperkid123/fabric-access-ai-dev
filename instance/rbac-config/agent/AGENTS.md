@@ -59,14 +59,18 @@ comment on the control ticket so its coordinator can report the correction.
 
 ## Implementation ticket labels
 
-The `dev-bot-coordinator` uses the per-repository Jira label mapping at
-`$HOME/app/instance/rbac-config-review/agent/review-context.yaml` in a sandbox,
-or `$HOME/app/data/remote-config/instance/rbac-config-review/agent/review-context.yaml`
-in the legacy runner.
-Match the implementation ticket's repository key to
-`repositories.<repo>.dev-bot-labels`; do not infer labels from a global label
-or from the ticket summary. The matched YAML list is authoritative; use every
-label in that list and do not fall back to `BOT_IMPLEMENTATION_LABEL`.
+The `dev-bot-coordinator` uses the bot catalog at
+`$HOME/app/instance/rbac-project-coordinator/agent/shared-agents.yaml` in a sandbox,
+or `$HOME/app/data/remote-config/instance/rbac-project-coordinator/agent/shared-agents.yaml`
+in the legacy runner. Select the entry with `role: implementation` and a Jira
+trigger, then match the repository against `repositories[].name`. When
+`trigger.use_repository_label` is true, the coordinator adds that repository's
+`repositories[].jira[].labels` plus the agent's `trigger.jira.labels` to the
+ticket. A `needs-investigation` ticket may be claimed and investigated before
+its repository is known. Before implementation, require both the configured
+agent trigger and a matching configured repository label. If investigation
+cannot identify the repository, report the missing information. Do not infer
+repository ownership or labels from a ticket summary alone.
 
 Add the mapped labels to an existing implementation ticket once the plan has
 at least a defined first phase and its dependencies are clear, and the ticket
@@ -90,9 +94,9 @@ guess or update labels. Ask for clarification in a coordinator-ticket comment.
 
 ## Implementation PR review label
 
-After an implementation ticket has one or more open GitHub pull requests, read
-the top-level `review_label` from the same synced review-context YAML and add
-that label to every linked open PR. It is currently `dev-bot-review`. Resolve
+After an implementation ticket has one or more open GitHub pull requests, find
+the reviewer agent for the repository and team in the agent catalog and add its
+`trigger.github.labels` to each linked open PR. Resolve
 PRs from the implementation ticket's links, comments, or task metadata; confirm
 the PR URL and repository before changing labels. This is a GitHub PR label,
 not a Jira issue label.

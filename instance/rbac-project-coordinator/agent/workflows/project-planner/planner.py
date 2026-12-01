@@ -16,16 +16,19 @@ import yaml
 sys.path.insert(0, str(Path.cwd() / ".claude" / "skills"))
 sys.path.insert(0, str(Path.cwd() / "presets" / "shared" / "preflight"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "project-coordinator"))
-from actions import COMMAND_HELP_FOOTER  # noqa: E402
+from actions import (  # noqa: E402
+    COMMAND_HELP_FOOTER, bot_registry, coordinator_repositories, coordinator_trigger_label, implementation_bot,
+)
 from jira_mcp import jira_call, jira_cleanup  # noqa: E402
 from coordinator_helpers import (  # noqa: E402
     PLANNER_RECEIPT,
+    bot_team_config,
     comment_body,
     comments,
-    fabric_setting,
     is_bot_authored,
     key_of,
     labels,
+    load_project_repos,
     parent_key,
     planner_focus,
     planner_coordination,
@@ -37,6 +40,7 @@ from coordinator_helpers import (  # noqa: E402
     search_all,
     status_name,
     ticket_plan_digest,
+    team_id,
     value,
 )
 from plan_contract import compatibility_assignments, load_plan, render_approval_sections, validate_plan  # noqa: E402
@@ -141,7 +145,7 @@ def current_request(
             raise ValueError("Invalid parent issue key for the planner handoff")
     control = get_issue(control_key, comments=True)
     parent = parent_key(control)
-    control_label = os.getenv("BOT_LABEL", "").strip()
+    control_label = coordinator_trigger_label()
     recorded_parent = expected_parent
     if (
         not control_label
@@ -185,9 +189,12 @@ def current_request(
     parent_issue = get_issue(parent, fields="summary,description,labels,priority,issuetype,issuelinks")
     parent_context = issue_context(parent_issue)
     control_context = issue_context(control)
-    team_field_id = fabric_setting("TEAM_FIELD_ID")
-    if in_sandbox() and not re.fullmatch(r"customfield_\d+", team_field_id):
-        raise ValueError("FABRIC_TEAM_FIELD_ID must be a customfield_ number")
+    team = bot_team_config("rbac-project-coordinator")
+    team_field_id = team["jira_team_field_id"]
+    if control_key.split("-", 1)[0] != team["jira-project"]:
+        raise ValueError("Control ticket project differs from the bot catalog")
+    if team_id(control, team_field_id) != team["jira_team_id"]:
+        raise ValueError("Control ticket Team ID differs from the bot catalog")
     implementation_tickets = []
     ticket_snapshot_hash = ""
     ticket_snapshot = {}
@@ -236,6 +243,15 @@ def current_request(
             "related": profile.get("related") or [],
             "docs": profile.get("docs") or [],
         }
+    implementation = implementation_bot()
+    agent_name = next(name for name, agent in bot_registry()["agents"].items() if agent == implementation)
+    available = sorted(set(load_project_repos()) & coordinator_repositories()
+                       & {repo["name"] for repo in implementation["repositories"]})
+    agent_routes = {
+        name: {"agent": agent_name, "config_path": implementation["config_path"],
+               "trigger": implementation["trigger"]}
+        for name in available
+    }
     data = {
         "control_key": control_key,
         "comment_id": comment_id,
@@ -245,9 +261,11 @@ def current_request(
         "implementation_tickets": implementation_tickets,
         "ticket_snapshot": ticket_snapshot,
         "ticket_snapshot_hash": ticket_snapshot_hash,
-        "available_repositories": sorted(repo_catalog),
+        "available_repositories": available,
         "repository_context": repository_context,
         "previous_repository_review": previous_review,
+        "team": team,
+        "agent_routes": agent_routes,
         "focus": focus,
         "prior_questions": prior_questions,
         "answers": [answers[key] for key in sorted(answers)],

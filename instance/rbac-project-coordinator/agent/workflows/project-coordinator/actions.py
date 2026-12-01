@@ -10,13 +10,10 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import re
 import subprocess
 import sys
 from pathlib import Path
-
-import yaml
 
 sys.path.insert(0, str(Path.cwd() / ".claude" / "skills"))
 sys.path.insert(0, str(Path.cwd() / "presets" / "shared" / "preflight"))
@@ -34,7 +31,8 @@ from coordinator_helpers import (  # noqa: E402
     comments,
     comment_body,
     evaluate,
-    fabric_setting,
+    bot_team_config,
+    load_bot_catalog,
     get_issue,
     implementation_children,
     linked_issues,
@@ -83,13 +81,12 @@ Start every control-ticket request with `PLANNER:` or `COORDINATOR:` on its firs
 
 
 def require_config() -> tuple[str, str, str]:
-    control_label = os.environ.get("BOT_LABEL", "")
-    team_field_id = fabric_setting("TEAM_FIELD_ID")
-    implementation_label = os.environ.get("BOT_IMPLEMENTATION_LABEL", "")
-    if not all((control_label, team_field_id, implementation_label)):
-        raise ValueError("BOT_LABEL, BOT_TEAM_FIELD_ID, and BOT_IMPLEMENTATION_LABEL are required")
+    control_label = coordinator_trigger_label()
+    team = bot_team_config("rbac-project-coordinator")
+    team_field_id = team["jira_team_field_id"]
+    implementation_label = implementation_bot()["trigger"]["jira"]["labels"][0]
     if not re.fullmatch(r"customfield_\d+", team_field_id):
-        raise ValueError("BOT_TEAM_FIELD_ID must be a customfield_ number")
+        raise ValueError("Bot catalog Jira Team field must be a customfield_ number")
     if not all(JQL_VALUE_RE.fullmatch(item) for item in (control_label, implementation_label)):
         raise ValueError("Invalid label configuration")
     return control_label, team_field_id, implementation_label
@@ -111,6 +108,10 @@ def checked_control(
     actual_team = team_id(control, team_field_id)
     if require_team and not actual_team:
         raise ValueError("Control ticket has no Jira Team ID")
+    if require_team and actual_team != bot_team_config("rbac-project-coordinator")["jira_team_id"]:
+        raise ValueError("Control ticket Team ID differs from the bot catalog")
+    if control_key.split("-", 1)[0] != bot_team_config("rbac-project-coordinator")["jira-project"]:
+        raise ValueError("Control ticket project differs from the bot catalog")
     if require_parent and not parent_key(control):
         raise ValueError("Control ticket has no parent")
     return control
@@ -139,43 +140,151 @@ def call_write(tool: str, arguments: dict) -> dict:
     return result
 
 
-def review_context() -> dict:
-    """Load the review bot's shared label settings from this config checkout."""
-    config_path = Path.cwd() / "instance" / "rbac-config-review" / "agent" / "review-context.yaml"
-    if not config_path.is_file():
-        raise ValueError(f"Review context is unavailable: {config_path}")
-    try:
-        data = yaml.safe_load(config_path.read_text())
-    except yaml.YAMLError as error:
-        raise ValueError(f"Review context YAML is invalid: {error}") from error
-    if not isinstance(data, dict):
-        raise ValueError("Review context must be a YAML mapping")
-    review_label = data.get("review_label")
-    if not isinstance(review_label, str) or not LABEL_RE.fullmatch(review_label):
-        raise ValueError("Review context review_label must be a valid GitHub label")
-    repositories = data.get("repositories")
-    if not isinstance(repositories, dict):
-        raise ValueError("Review context repositories must be a mapping")
+def bot_registry() -> dict:
+    """Load the shared agent catalog used for coordinator routing."""
+    data = load_bot_catalog()
+    if not isinstance(data, dict) or not isinstance(data.get("agents"), dict):
+        raise ValueError("Bot catalog must contain an agents mapping")
     return data
 
 
+def coordinator_trigger_label() -> str:
+    """Read the control-ticket Jira label from the coordinator's catalog entry."""
+    agent = bot_registry()["agents"].get("rbac-project-coordinator")
+    trigger = agent.get("trigger") if isinstance(agent, dict) else None
+    jira = trigger.get("jira") if isinstance(trigger, dict) else None
+    values = jira.get("labels") if isinstance(jira, dict) else None
+    if (not isinstance(values, list) or len(values) != 1
+            or not isinstance(values[0], str) or not LABEL_RE.fullmatch(values[0])):
+        raise ValueError("Coordinator must define exactly one valid Jira trigger label")
+    return values[0]
+
+
+def coordinator_repositories() -> set[str]:
+    """Read the coordinator team's repository scope from the catalog."""
+    catalog = bot_registry()
+    coordinator = catalog["agents"].get("rbac-project-coordinator")
+    refs = coordinator.get("teams") if isinstance(coordinator, dict) else None
+    teams = catalog.get("teams")
+    if not isinstance(refs, list) or len(refs) != 1 or not isinstance(refs[0], str):
+        raise ValueError("Coordinator must reference exactly one team")
+    team = teams.get(refs[0]) if isinstance(teams, dict) else None
+    repositories = team.get("repositories") if isinstance(team, dict) else None
+    if not isinstance(repositories, list):
+        raise ValueError("Coordinator team must define its repositories")
+    names = [repo.get("name") if isinstance(repo, dict) else None for repo in repositories]
+    if any(not isinstance(name, str) or not re.fullmatch(r"[a-z0-9-]+", name) for name in names):
+        raise ValueError("Coordinator team has an invalid repository")
+    if len(names) != len(set(names)):
+        raise ValueError("Coordinator team has duplicate repositories")
+    return set(names)
+
+
+def implementation_bot() -> dict:
+    """Resolve and validate the catalog's implementation bot."""
+    agents = bot_registry()["agents"]
+    coordinator = agents.get("rbac-project-coordinator")
+    team_refs = coordinator.get("teams") if isinstance(coordinator, dict) else None
+    if not isinstance(team_refs, list) or len(team_refs) != 1:
+        raise ValueError("Coordinator must reference exactly one team")
+    matches = [
+        bot for bot in agents.values()
+        if isinstance(bot, dict)
+        and bot.get("role") == "implementation"
+        and isinstance(bot.get("teams"), list)
+        and team_refs[0] in bot["teams"]
+        and isinstance(bot.get("trigger"), dict)
+        and isinstance(bot["trigger"].get("jira"), dict)
+    ]
+    if len(matches) != 1:
+        raise ValueError("Bot catalog must define exactly one Jira implementation bot")
+    bot = matches[0]
+    trigger = bot.get("trigger")
+    repositories = bot.get("repositories")
+    trigger_labels = trigger["jira"].get("labels")
+    if (not isinstance(trigger_labels, list) or len(trigger_labels) != 1
+            or not isinstance(trigger_labels[0], str) or not LABEL_RE.fullmatch(trigger_labels[0])):
+        raise ValueError("Implementation bot must define exactly one valid Jira trigger label")
+    if (
+        not isinstance(trigger, dict)
+        or not isinstance(trigger.get("use_repository_label"), bool)
+    ):
+        raise ValueError("Implementation bot trigger must define use_repository_label")
+    if (
+        not isinstance(repositories, list)
+        or not repositories
+    ):
+        raise ValueError("Implementation bot must define valid target repositories")
+    names: set[str] = set()
+    for repository in repositories:
+        if not isinstance(repository, dict):
+            raise ValueError("Implementation bot repositories must be mappings")
+        name = repository.get("name")
+        if not isinstance(name, str) or not re.fullmatch(r"[a-z0-9-]+", name) or name in names:
+            raise ValueError("Implementation bot repository names must be valid and unique")
+        names.add(name)
+        jira = repository.get("jira", [])
+        if not isinstance(jira, list):
+            raise ValueError(f"Jira config for {name} must be a list")
+        repo_labels: list[str] = []
+        for jira_config in jira:
+            labels = jira_config.get("labels") if isinstance(jira_config, dict) else None
+            if (
+                not isinstance(labels, list)
+                or not labels
+                or any(not isinstance(label, str) or not LABEL_RE.fullmatch(label) for label in labels)
+            ):
+                raise ValueError(f"Jira config for {name} must define valid labels")
+            repo_labels.extend(labels)
+        if trigger["use_repository_label"] and f"repo:{name}" not in repo_labels:
+            raise ValueError(f"Jira labels for {name} must include repo:{name}")
+    return bot
+
+
 def repository_handoff_labels(repo_names: list[str], implementation_label: str) -> list[str]:
-    """Return configured Jira labels for the selected repositories."""
-    repositories = review_context()["repositories"]
+    """Return Jira labels from the implementation bot catalog for selected repos."""
+    bot = implementation_bot()
+    if implementation_label != bot["trigger"]["jira"]["labels"][0]:
+        raise ValueError("Implementation trigger label differs from the bot catalog")
+    repositories = {item["name"]: item for item in bot["repositories"]}
+    team_repositories = coordinator_repositories()
     configured: list[str] = []
     for repo_name in repo_names:
-        repo_config = repositories.get(repo_name)
-        repo_labels = repo_config.get("dev-bot-labels") if isinstance(repo_config, dict) else None
-        if not isinstance(repo_labels, list) or not repo_labels:
-            raise ValueError(f"No dev-bot-labels configured for repository {repo_name}")
-        if any(not isinstance(label, str) or not LABEL_RE.fullmatch(label) for label in repo_labels):
-            raise ValueError(f"Invalid dev-bot-labels configured for repository {repo_name}")
-        if f"repo:{repo_name}" not in repo_labels:
-            raise ValueError(f"Repository {repo_name} dev-bot-labels must include repo:{repo_name}")
-        if implementation_label not in repo_labels:
-            raise ValueError(f"Repository {repo_name} dev-bot-labels must include {implementation_label}")
-        configured.extend(repo_labels)
+        repository = repositories.get(repo_name)
+        if repository is None:
+            raise ValueError(f"Implementation bot does not handle repository {repo_name}")
+        if repo_name not in team_repositories:
+            raise ValueError(f"Coordinator team does not handle repository {repo_name}")
+        if bot["trigger"]["use_repository_label"]:
+            for jira_config in repository["jira"]:
+                configured.extend(jira_config["labels"])
+    configured.append(implementation_label)
     return sorted(set(configured))
+
+
+def review_label_for(repo_name: str) -> str:
+    """Resolve the review agent and GitHub trigger for the repository and team."""
+    agents = bot_registry()["agents"]
+    coordinator = agents.get("rbac-project-coordinator")
+    team_refs = coordinator.get("teams") if isinstance(coordinator, dict) else None
+    if not isinstance(team_refs, list) or len(team_refs) != 1:
+        raise ValueError("Coordinator must reference exactly one team")
+    matches = [
+        agent for agent in agents.values()
+        if isinstance(agent, dict) and agent.get("role") == "reviewer"
+        and isinstance(agent.get("teams"), list) and team_refs[0] in agent["teams"]
+        and isinstance(agent.get("repositories"), list)
+        and any(isinstance(repo, dict) and repo.get("name") == repo_name for repo in agent["repositories"])
+    ]
+    if len(matches) != 1:
+        raise ValueError(f"Expected exactly one review agent for repository {repo_name}")
+    trigger = matches[0].get("trigger")
+    github = trigger.get("github") if isinstance(trigger, dict) else None
+    values = github.get("labels") if isinstance(github, dict) else None
+    if (not isinstance(values, list) or len(values) != 1
+            or not isinstance(values[0], str) or not LABEL_RE.fullmatch(values[0])):
+        raise ValueError(f"Review agent has no valid GitHub trigger label for {repo_name}")
+    return values[0]
 
 
 def github_repo(repo_config: dict) -> str:
@@ -401,14 +510,16 @@ def transition_to_release_pending(issue_key: str) -> bool:
 
 
 def fresh_assessment(control: dict, config: tuple[str, str, str]) -> tuple[list[dict], dict]:
-    _, team_field_id, implementation_label = config
+    control_label, team_field_id, implementation_label = config
     control_team_id = team_id(control, team_field_id)
     if not control_team_id:
         raise ValueError("Control ticket has no Jira Team ID")
+    if control_team_id != bot_team_config("rbac-project-coordinator")["jira_team_id"]:
+        raise ValueError("Control ticket Team ID differs from the bot catalog")
     parent = parent_key(control)
     siblings = search_all(f'parent = "{parent}" ORDER BY key ASC')
     children = implementation_children(siblings, control, team_field_id)
-    other_controls = [issue for issue in children if os.environ["BOT_LABEL"] in labels(issue)]
+    other_controls = [issue for issue in children if control_label in labels(issue)]
     assessment = evaluate(
         control,
         children,
@@ -613,8 +724,10 @@ def label_review_prs(request: dict, config: tuple[str, str, str]) -> dict:
     if not selected_repos or selected_repos - allowed_repos:
         raise ValueError("Ticket repo labels must be present on the control ticket allowlist")
 
-    context = review_context()
-    review_label = context["review_label"]
+    review_labels = {repo_name: review_label_for(repo_name) for repo_name in selected_repos}
+    if len(set(review_labels.values())) != 1:
+        raise ValueError("Selected repositories have different review trigger labels")
+    review_label = next(iter(review_labels.values()))
     project_repos = load_project_repos()
     labeled: list[dict] = []
     already_labeled: list[dict] = []
@@ -1312,7 +1425,7 @@ def create_from_proposal(
     lane = str(proposal.get("lane") or "agent")
     if lane not in {"agent", "human"}:
         raise ValueError(f"{proposal_id} lane must be agent or human")
-    issue_labels = [phase]
+    issue_labels = [phase, *bot_team_config("rbac-project-coordinator")["jira_labels"]]
     if repository:
         allowed_repositories = {
             label.removeprefix("repo:") for label in labels(control)
@@ -1351,7 +1464,7 @@ def create_from_proposal(
     )
     if implementation_label in additional["labels"]:
         raise ValueError("Proposed ticket cannot have the implementation bot label")
-    project_key = key_of(control).split("-", 1)[0]
+    project_key = bot_team_config("rbac-project-coordinator")["jira-project"]
     result = call_write(
         "jira_create_issue",
         {

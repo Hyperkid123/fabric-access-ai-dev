@@ -40,11 +40,8 @@ env:
 sandbox:
   env:
     SLACK_WEBHOOK_URL: "${{ secret('fabric-access-rehor', 'slack-webhook-url') }}"
-    # Jira project for task creation, Vault-sourced like the coordinator's
-    # FABRIC_JIRA_PROJECT. In the sandbox it is required: missing means the
-    # guidance stops and reports a blocker. Only legacy deployments may use
-    # BOT_JIRA_PROJECT and then the instance default, until cutover.
-    FABRIC_JIRA_PROJECT: "${{ secret('fabric-access-rehor', 'bot-jira-project') }}"
+    # The PR-label workflow still uses its own Jira project setting.
+    FABRIC_JIRA_PROJECT: RHCLOUD
 # Legacy KEDA windows of devbot-fabric-access-pr-label (deploy/template
 # defaults): EU and US working hours OR together; the dispatcher starts no
 # sessions outside them; in-flight sessions drain.

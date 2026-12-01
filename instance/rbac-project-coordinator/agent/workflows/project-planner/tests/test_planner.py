@@ -13,9 +13,9 @@ import pytest
 PLANNER_DIR = Path(__file__).resolve().parents[1]
 REPO = Path(__file__).resolve().parents[6]
 ISOLATION_ROOTS = (REPO / "instance", REPO / "dev-bot" / "presets")
-TEAM_FIELD = "customfield_12345"
+TEAM_FIELD = "customfield_10001"
+TEAM_ID = "b3a2bba6-3493-446f-aa14-a58d8b2334b8"
 CONTROL_LABEL = "dev-bot-coordinator"
-LEGACY_TEAM_FIELD = "customfield_99999"
 
 
 @pytest.fixture
@@ -51,7 +51,7 @@ def coordinator(planner):
     return importlib.import_module("coordinator_helpers")
 
 
-def make_issue(key: str, *, parent: str | None = None, labels=None, team: str | None = "42",
+def make_issue(key: str, *, parent: str | None = None, labels=None, team: str | None = TEAM_ID,
                description: str = "Clear acceptance criteria") -> dict:
     data = {
         "key": key,
@@ -98,9 +98,10 @@ def jira(planner, coordinator, monkeypatch, tmp_path):
     monkeypatch.setattr(planner, "get_issue", get_issue)
     monkeypatch.setattr(planner, "search_all", lambda jql, *_args, **_kwargs: list(store.values()))
     monkeypatch.setattr(coordinator, "coordinator_bot_id", lambda: "jira-bot")
-    monkeypatch.setenv("FABRIC_TEAM_FIELD_ID", TEAM_FIELD)
+    monkeypatch.delenv("REHOR_INPUT_SOURCE", raising=False)
+    monkeypatch.delenv("FABRIC_TEAM_FIELD_ID", raising=False)
     monkeypatch.setenv("BOT_LABEL", CONTROL_LABEL)
-    monkeypatch.setenv("BOT_TEAM_FIELD_ID", TEAM_FIELD)
+    monkeypatch.delenv("BOT_TEAM_FIELD_ID", raising=False)
     monkeypatch.delenv("BOT_PLANNER_DOCS_BASE_URL", raising=False)
     monkeypatch.delenv("BOT_PLANNER_DOCS_GLOB", raising=False)
     return store, tmp_path
@@ -193,8 +194,7 @@ def test_handoff_settings_come_from_configured_env_only(planner, jira, monkeypat
     assert request["docs_glob"] == "docs/*.md"
 
     monkeypatch.delenv("BOT_LABEL", raising=False)
-    with pytest.raises(RuntimeError, match="control label or parent changed"):
-        planner.current_request("RHCLOUD-101", "504", "RHCLOUD-100")
+    assert planner.current_request("RHCLOUD-101", "504", "RHCLOUD-100")["control_key"] == "RHCLOUD-101"
 
 
 def test_project_docs_require_an_approved_repository(planner, monkeypatch, tmp_path):
@@ -216,41 +216,24 @@ def test_project_docs_require_an_approved_repository(planner, monkeypatch, tmp_p
     assert any("repository" in warning and "not configured" in warning for warning in warnings)
 
 
-def test_team_field_alias_and_fail_closed(planner, jira, monkeypatch):
+def test_team_values_come_from_bot_catalog(planner, jira, monkeypatch):
     store, tmp_path = jira
     monkeypatch.setenv("REHOR_INPUT_SOURCE", "sandbox")
-    monkeypatch.setenv("FABRIC_TEAM_FIELD_ID", TEAM_FIELD)
-    monkeypatch.setenv("BOT_TEAM_FIELD_ID", LEGACY_TEAM_FIELD)
-    # The legacy alias points at a field no ticket carries; only the
-    # FABRIC_ delivery can select the same-Team implementation tickets.
+    monkeypatch.setenv("FABRIC_TEAM_FIELD_ID", "customfield_777777")
+    monkeypatch.setenv("BOT_TEAM_FIELD_ID", "customfield_888888")
+    monkeypatch.setenv("FABRIC_JIRA_TEAM_ID", "wrong-team-id")
+    monkeypatch.setenv("BOT_TEAM_ID", "wrong-team-id")
     request = planner.current_request("RHCLOUD-101", "504", "RHCLOUD-100")
     assert [item["key"] for item in request["implementation_tickets"]] == ["RHCLOUD-102"]
+    assert request["ticket_snapshot_hash"]
 
-    monkeypatch.setenv("FABRIC_TEAM_FIELD_ID", "not-a-customfield")
-    with pytest.raises(ValueError, match="customfield_"):
+
+def test_planner_rejects_control_team_different_from_catalog(planner, jira, monkeypatch):
+    store, _ = jira
+    monkeypatch.setenv("REHOR_INPUT_SOURCE", "sandbox")
+    store["RHCLOUD-101"]["fields"][TEAM_FIELD] = {"id": "another-team"}
+    with pytest.raises(ValueError, match="differs from the bot catalog"):
         planner.current_request("RHCLOUD-101", "504", "RHCLOUD-100")
-
-    monkeypatch.delenv("FABRIC_TEAM_FIELD_ID", raising=False)
-    with pytest.raises(ValueError, match="FABRIC_TEAM_FIELD_ID"):
-        planner.current_request("RHCLOUD-101", "504", "RHCLOUD-100")
-
-    # Legacy keeps the historical silent skip on a malformed field value.
-    monkeypatch.delenv("REHOR_INPUT_SOURCE", raising=False)
-    settings_path(tmp_path).write_text(json.dumps(legacy_settings()))
-    monkeypatch.delenv("FABRIC_TEAM_FIELD_ID", raising=False)
-    monkeypatch.setenv("BOT_TEAM_FIELD_ID", "not-a-customfield")
-    request = planner.current_request("RHCLOUD-101", "504")
-    assert request["implementation_tickets"] == []
-    assert request["ticket_snapshot_hash"] == ""
-
-
-def test_legacy_team_field_reads_bot_alias_when_fabric_is_unset(planner, jira, monkeypatch):
-    store, tmp_path = jira
-    settings_path(tmp_path).write_text(json.dumps(legacy_settings()))
-    monkeypatch.delenv("FABRIC_TEAM_FIELD_ID", raising=False)
-    request = planner.current_request("RHCLOUD-101", "504")
-    assert [item["key"] for item in request["implementation_tickets"]] == ["RHCLOUD-102"]
-
 
 def test_build_to_publish_continuity(planner, coordinator, jira, monkeypatch, tmp_path):
     store, _ = jira
