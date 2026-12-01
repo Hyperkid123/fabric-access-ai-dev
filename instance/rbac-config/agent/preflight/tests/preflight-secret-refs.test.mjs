@@ -74,10 +74,20 @@ test("no other preflight entry consumes any Secret reference", async () => {
 test("deferred validation accepts every profile; the coordinator entry renders and validates per entry", async () => {
   const profiles = await discoverAgentProfiles(fileURLToPath(new URL("../../../../../", import.meta.url)));
   const registry = createPopulatedRegistry();
+  assert.deepEqual(profiles.map(({ name }) => name), [
+    "rbac-config", "rbac-config-konflux", "rbac-config-pr-label",
+    "rbac-config-review", "rbac-project-coordinator",
+  ]);
   for (const profile of profiles) {
     const config = validateConfig(profile.preflights, registry, {
       deferValue: containsSecretTemplate,
     });
+    if (profile.name === "rbac-config-pr-label") {
+      assert.ok(config.ok);
+      const status = config.entries.find(({ id }) => id === "gh-pr-status");
+      assert.equal(status.params.task_key_prefix, "pr-label:");
+      assert.deepEqual(status.params.feedback_bot_authors, ["coderabbitai", "coderabbitai[bot]"]);
+    }
     assert.equal(config.ok, true, `${profile.name}: ${JSON.stringify(config)}`);
   }
   const coordinator = profiles.find((profile) => profile.name === "rbac-project-coordinator");

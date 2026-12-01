@@ -68,7 +68,7 @@ def test_default_dimensions_exclude_opt_in_passes():
         "model_preference": "terra", "review_agent": "review-terra",
     }
     assert {name for name, item in entries.items() if not item["default"]} == {
-        "goose-kiss-review", "learning-extraction",
+        "goose-kiss-review", "learning-extraction", "package-upgrades",
     }
     assert entries["goose-kiss-review"]["source"]["path"] == (
         "https://github.com/chmulder-rh/goose-config/blob/master/recipes/kiss-review.yaml"

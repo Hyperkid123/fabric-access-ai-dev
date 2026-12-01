@@ -112,7 +112,7 @@ Only tasks with `external_key` prefix `pr-label:`. For each `pr_open`/`pr_change
 **PR merged**: Do **not** invoke `/wrap-up` (that skill deletes branches and drives Jira sprint transitions). Instead:
 1. Resolve `jira_key` from task metadata or the merged PR title. If neither exists (for an older task), create the Jira Task first using the title/body/diff and add the key to the PR title.
    Leave the new Jira issue unassigned; do not assign it to the PR author or bot.
-2. Fetch the issue's transitions with `jira_get_transitions`, move it to **Release Pending** with `jira_transition_issue` (skip only if it is already in the appropriate final state), and add a `jira_add_comment` containing the merged PR URL and a short summary.
+2. Run `python3 <pr-label-workflow-dir>/reconcile_merged_pr.py --repo <owner/repo> --pr <number> --jira-key <key>`. It verifies the merge, the allowed Jira project, and the issue's exact PR URL before moving it to **Release Pending**. If verification fails, keep the task retryable and report the blocker. After a successful check, add a Jira comment with the merged PR URL and a short summary.
 3. `task_update` status `archived`, retaining `metadata.jira_key`, the merge summary, and `metadata.last_step="archived"`.
 4. Optionally remove the `$BOT_PR_LABEL` label: `gh pr edit <n> --repo <owner/repo> --remove-label "$BOT_PR_LABEL"`
 5. `/slack-notify` `release_pending` with the `pr-label:…` key

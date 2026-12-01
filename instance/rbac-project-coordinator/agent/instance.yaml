@@ -15,6 +15,10 @@ env:
   BOT_INCLUDE_BACKLOG: 'true'
   BOT_CONFIG_PATH: instance/rbac-project-coordinator
   BOT_EXECUTION_ENGINE: coordinator
+  # The private runner rewrites this Git host to the authenticated services
+  # gateway. No additional sandbox egress is needed.
+  BOT_PLANNER_DOCS_BASE_URL: https://gitlab.cee.redhat.com/project-kessel/ddr-context/
+  BOT_COORDINATOR_VERIFY_JIRA_AUTHORS: "true"
 # Vault-sourced Jira project and Team field settings, rendered from the
 # tier-2 `fabric-access-rehor` Kubernetes Secret (app-interface MR
 # !220723). The dispatcher preflight consumes the same two settings

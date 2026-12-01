@@ -10,7 +10,7 @@ from unittest.mock import Mock
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import restore_review_ledger as restore  # noqa: E402
 from review_ledger import append_to_body  # noqa: E402
@@ -146,11 +146,11 @@ def test_selected_profile_invokes_helper_without_pythonpath(tmp_path, failure):
     workflow = profile_root / "instance/rbac-config-review/agent/workflows/review-only"
     shutil.copytree(Path(restore.__file__).parent, workflow)
     agent = workflow.parents[1]
-    shutil.copy2(Path(__file__).resolve().parents[4] / "instance.yaml", agent / "instance.yaml")
+    shutil.copy2(Path(__file__).resolve().parents[3] / "instance.yaml", agent / "instance.yaml")
     bot = app / "bot"
     bot.mkdir()
     (bot / "__init__.py").write_text("")
-    repo = Path(__file__).resolve().parents[7]
+    repo = Path(__file__).resolve().parents[6]
     shutil.copy2(repo / "dev-bot/bot/coordinator_bridge.py", bot / "coordinator_bridge.py")
     task = {"external_key": TASK, "source_type": "github", "instance_id": (
         "other-instance" if failure == "wrong-owner" else "review-instance"

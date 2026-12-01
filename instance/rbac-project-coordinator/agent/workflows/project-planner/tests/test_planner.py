@@ -48,7 +48,7 @@ def planner(monkeypatch):
 
 @pytest.fixture
 def coordinator(planner):
-    return importlib.import_module("project_coordinator")
+    return importlib.import_module("coordinator_helpers")
 
 
 def make_issue(key: str, *, parent: str | None = None, labels=None, team: str | None = "42",
@@ -86,7 +86,7 @@ def jira(planner, coordinator, monkeypatch, tmp_path):
     control = make_issue("RHCLOUD-101", parent="RHCLOUD-100", labels=[CONTROL_LABEL])
     control["fields"]["comment"] = {"comments": [
         {"id": "503", "body": "COORDINATOR: earlier status update"},
-        {"id": "504", "body": "PLANNER: /coord plan Focus on rollout"},
+        {"id": "504", "author": {"account_id": "human"}, "body": "PLANNER: /coord plan Focus on rollout"},
     ]}
     parent = make_issue("RHCLOUD-100", labels=["repo:rbac-config"], team=None, description="Parent project brief")
     child = make_issue("RHCLOUD-102", parent="RHCLOUD-100", labels=["phase:01"])
@@ -97,7 +97,8 @@ def jira(planner, coordinator, monkeypatch, tmp_path):
 
     monkeypatch.setattr(planner, "get_issue", get_issue)
     monkeypatch.setattr(planner, "search_all", lambda jql, *_args, **_kwargs: list(store.values()))
-    monkeypatch.setattr(coordinator, "PLANNER_REQUEST_DIR", tmp_path)
+    monkeypatch.setenv("BOT_COORDINATOR_JIRA_BOT_ID", "jira-bot")
+    monkeypatch.setattr(coordinator, "sandbox_jira_bot_id", lambda _endpoint: "jira-bot")
     monkeypatch.delenv("REHOR_INPUT_SOURCE", raising=False)
     monkeypatch.setenv("FABRIC_TEAM_FIELD_ID", TEAM_FIELD)
     monkeypatch.setenv("BOT_LABEL", CONTROL_LABEL)
@@ -173,7 +174,7 @@ def test_handoff_rejects_changed_parent_label_command_and_receipt(planner, coord
         planner.current_request("RHCLOUD-101", "504", "RHCLOUD-100")
     control["fields"]["comment"]["comments"][1]["body"] = "PLANNER: /coord plan Focus on rollout"
 
-    control["fields"]["comment"]["comments"].append({"id": "505", "body": (
+    control["fields"]["comment"]["comments"].append({"id": "505", "author": {"account_id": "jira-bot"}, "body": (
         f"{coordinator.PLANNER_HEADING} for RHCLOUD-100\n\n"
         f"{coordinator.PLANNER_RECEIPT} 504"
     )})
@@ -194,8 +195,27 @@ def test_handoff_settings_come_from_configured_env_only(planner, jira, monkeypat
     assert request["docs_glob"] == "docs/*.md"
 
     monkeypatch.delenv("BOT_LABEL", raising=False)
-    with pytest.raises(RuntimeError, match="BOT_LABEL is required"):
+    with pytest.raises(RuntimeError, match="control label or parent changed"):
         planner.current_request("RHCLOUD-101", "504", "RHCLOUD-100")
+
+
+def test_project_docs_require_an_approved_repository(planner, monkeypatch, tmp_path):
+    builder = importlib.import_module("build_planner_context")
+    monkeypatch.setattr(builder, "git", lambda *_: pytest.fail("unapproved repository reached Git"))
+    request = {
+        "parent": {"repo_labels": []},
+        "control": {"key": "RHCLOUD-101", "description": "Project documentation: https://github.com/other/notes"},
+        "docs_base": "https://gitlab.cee.redhat.com/project-kessel/ddr-context/",
+        "docs_glob": "*.md",
+        "docs_allowed_repositories": ["https://github.com/org/approved"],
+    }
+    assert builder.allowed_docs_repositories(request) == {
+        "https://gitlab.cee.redhat.com/project-kessel/ddr-context",
+        "https://github.com/org/approved",
+    }
+    docs, warnings = builder.read_project_docs(request, tmp_path, planner.load_jira_document)
+    assert docs == []
+    assert any("repository" in warning and "not configured" in warning for warning in warnings)
 
 
 def test_team_field_alias_and_fail_closed(planner, jira, monkeypatch):
@@ -219,18 +239,17 @@ def test_team_field_alias_and_fail_closed(planner, jira, monkeypatch):
     # Legacy keeps the historical silent skip on a malformed field value.
     monkeypatch.delenv("REHOR_INPUT_SOURCE", raising=False)
     settings_path(tmp_path).write_text(json.dumps(legacy_settings()))
+    monkeypatch.delenv("FABRIC_TEAM_FIELD_ID", raising=False)
     monkeypatch.setenv("BOT_TEAM_FIELD_ID", "not-a-customfield")
     request = planner.current_request("RHCLOUD-101", "504")
     assert request["implementation_tickets"] == []
     assert request["ticket_snapshot_hash"] == ""
 
 
-def test_legacy_team_field_reads_bot_alias_directly(planner, jira, monkeypatch):
+def test_legacy_team_field_reads_bot_alias_when_fabric_is_unset(planner, jira, monkeypatch):
     store, tmp_path = jira
     settings_path(tmp_path).write_text(json.dumps(legacy_settings()))
-    # Legacy ignores a FABRIC_ delivery entirely and reads BOT_ directly:
-    # FABRIC points at a field no ticket carries, BOT at the real one.
-    monkeypatch.setenv("FABRIC_TEAM_FIELD_ID", LEGACY_TEAM_FIELD)
+    monkeypatch.delenv("FABRIC_TEAM_FIELD_ID", raising=False)
     request = planner.current_request("RHCLOUD-101", "504")
     assert [item["key"] for item in request["implementation_tickets"]] == ["RHCLOUD-102"]
 
@@ -255,30 +274,53 @@ def test_build_to_publish_continuity(planner, coordinator, jira, monkeypatch, tm
     assert manifest["parent"]["key"] == "RHCLOUD-100"
     assert manifest["request_id"] == request["request_id"]
 
-    plan = (
-        "# Technical plan\n\nDo the work.\n\n```planner-coordination\n"
-        + json.dumps({
-            "input_snapshot_hash": manifest["ticket_snapshot_hash"],
-            "ticket_assignments": {"RHCLOUD-102": {"phase": "phase:01", "repository": "rbac-config"}},
-        })
-        + "\n```\n"
-    )
-    manifest_path.with_name("plan.md").write_text(plan)
-
+    plan = {
+        "schema_version": 1,
+        "plan_version": manifest["plan_version"],
+        "epic_key": manifest["parent"]["key"],
+        "input_snapshot_hash": manifest["ticket_snapshot_hash"],
+        "project_goal": "Ship the routing change",
+        "technical_design": "Update the configuration rule in one PR",
+        "criteria": [{"id": "AC-1", "text": "The route resolves", "origin": "explicit", "status": "covered"}],
+        "tickets": [{
+            "id": "RHCLOUD-102", "action": "keep", "summary": "Update the rule",
+            "description": "Use the configured route", "definition_of_done": ["The route resolves"],
+            "verification": ["Check the route"], "touched_modules": ["config"], "dependencies": [],
+            "routing": {"lane": "agent", "repository": "rbac-config"}, "criterion_ids": ["AC-1"],
+            "readiness": {field: True for field in [
+                "clear_goal", "verifiable_done", "one_pr_scope", "touched_modules_known", "dependencies_known",
+            ]},
+        }],
+        "questions": [], "diff": [],
+    }
+    manifest_path.with_name("plan.v1.yaml").write_text(json.dumps(plan))
+    review_path = manifest_path.with_name("repository-review.yaml")
+    review_path.write_text(json.dumps({
+        "tickets": [{"ticket_id": "RHCLOUD-102", "repository": "rbac-config", "reason": "Config rule"}],
+    }))
     posted = []
-    monkeypatch.setattr(planner, "call", lambda tool, args: posted.append(args) or {"id": "900"})
+    def post(_tool, args):
+        posted.append(args)
+        comments = store["RHCLOUD-101"]["fields"]["comment"]["comments"]
+        comments.append({"id": str(900 + len(comments)), "author": {"account_id": "jira-bot"}, "body": args["comment"]})
+        return {"id": comments[-1]["id"]}
+
+    monkeypatch.setattr(planner, "call", post)
+    assert planner.publish_repository_review(manifest_path, review_path)["status"] == "ready"
+    posted.clear()
     result = planner.publish(manifest_path)
     assert result["status"] == "published"
     assert posted[0]["issue_key"] == "RHCLOUD-101"
     assert "Technical plan for RHCLOUD-100" in posted[0]["comment"]
     assert f"{coordinator.PLANNER_RECEIPT} 504" in posted[0]["comment"]
+    store["RHCLOUD-101"]["fields"]["comment"]["comments"].pop()
 
     # A tampered manifest parent is revalidated against the live control parent.
-    manifest["parent"]["key"] = "RHCLOUD-102"
+    manifest["parent_key"] = "RHCLOUD-102"
     manifest_path.write_text(json.dumps(manifest))
     with pytest.raises(RuntimeError, match="parent changed after preflight"):
         planner.publish(manifest_path)
-    manifest["parent"]["key"] = "RHCLOUD-100"
+    manifest.pop("parent_key")
     manifest_path.write_text(json.dumps(manifest))
 
     # Environment drift since the build changes the recomputed fingerprint.
@@ -310,17 +352,15 @@ def test_build_to_publish_continuity(planner, coordinator, jira, monkeypatch, tm
     # The sandbox publish requires the manifest parent key at all.
     manifest.pop("parent")
     manifest_path.write_text(json.dumps(manifest))
-    with pytest.raises(ValueError, match="manifest parent key"):
+    with pytest.raises((ValueError, RuntimeError), match="parent"):
         planner.publish(manifest_path)
 
 
-def test_legacy_build_to_publish_file_contract(planner, coordinator, jira, monkeypatch, tmp_path):
+def test_legacy_build_to_publish_context_gap(planner, coordinator, jira, monkeypatch, tmp_path):
     store, _ = jira
     # No repo labels and no declarations: the real build reports missing context.
     store["RHCLOUD-100"]["fields"]["labels"] = []
-    settings_path(tmp_path).write_text(json.dumps({
-        **legacy_settings(), "docs_base": "https://gitlab.example.com/team/docs/",
-    }))
+    monkeypatch.setenv("BOT_PLANNER_DOCS_BASE_URL", "https://gitlab.example.com/team/docs/")
     builder = importlib.import_module("build_planner_context")
 
     request = planner.current_request("RHCLOUD-101", "504")
@@ -339,20 +379,15 @@ def test_legacy_build_to_publish_file_contract(planner, coordinator, jira, monke
     assert f"{coordinator.PLANNER_RECEIPT} 504" in posted[0]["comment"]
 
 
-def test_legacy_file_contract_unchanged_and_cannot_be_bypassed(planner, jira):
-    store, tmp_path = jira
-    settings = {**legacy_settings(), "docs_base": "https://gitlab.example.com/team/docs/", "docs_glob": "docs/*.md"}
-    settings_path(tmp_path).write_text(json.dumps(settings))
-    request = planner.current_request("RHCLOUD-101", "504")
+def test_legacy_request_uses_deployment_settings_and_checks_parent(planner, jira, monkeypatch):
+    _, tmp_path = jira
+    settings_path(tmp_path).write_text(json.dumps({**legacy_settings(), "docs_base": "https://github.com/ignored/docs"}))
+    monkeypatch.setenv("BOT_PLANNER_DOCS_BASE_URL", "https://gitlab.example.com/team/docs/")
+    request = planner.current_request("RHCLOUD-101", "504", "RHCLOUD-100")
     assert request["docs_base"] == "https://gitlab.example.com/team/docs/"
-    assert request["docs_glob"] == "docs/*.md"
-
-    # The extra parent argument cannot bypass the legacy file contract.
-    with pytest.raises(RuntimeError, match="only valid in the sandbox"):
-        planner.current_request("RHCLOUD-101", "504", "RHCLOUD-100")
-
-    # A missing preflight file still fails closed on the read.
-    with pytest.raises(FileNotFoundError):
+    with pytest.raises(RuntimeError, match="parent changed after preflight"):
+        planner.current_request("RHCLOUD-101", "504", "RHCLOUD-999")
+    with pytest.raises(RuntimeError, match="removed or changed"):
         planner.current_request("RHCLOUD-101", "507")
 
 
@@ -397,7 +432,7 @@ def test_cli_build_rejects_wrong_argument_shapes(planner, jira, monkeypatch, cap
     assert "parent_key" in capsys.readouterr().err
 
     monkeypatch.delenv("REHOR_INPUT_SOURCE", raising=False)
-    monkeypatch.setattr(sys, "argv", ["planner.py", "build", "RHCLOUD-101", "504", "RHCLOUD-100"])
+    monkeypatch.setattr(sys, "argv", ["planner.py", "build", "RHCLOUD-101", "504", "RHCLOUD-999"])
     with pytest.raises(SystemExit):
         planner.main()
-    assert "only valid in the sandbox" in capsys.readouterr().err
+    assert "parent changed after preflight" in capsys.readouterr().err

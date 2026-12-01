@@ -15,6 +15,7 @@ COORDINATOR_DIR = PLANNER_DIR.parent / "project-coordinator"
 
 @pytest.fixture
 def modules(monkeypatch):
+    monkeypatch.setenv("BOT_COORDINATOR_JIRA_BOT_ID", "jira-bot")
     jira = types.ModuleType("jira_mcp")
     jira.jira_call = lambda *_args, **_kwargs: None
     jira.jira_cleanup = lambda: None
@@ -51,7 +52,7 @@ def test_unknown_mapping_is_visible_and_blocks_plan(modules, monkeypatch, tmp_pa
     monkeypatch.setattr(planner, "get_issue", lambda *_args, **_kwargs: control)
 
     def post(_tool, args):
-        control["comments"].append({"id": "600", "body": args["comment"]})
+        control["comments"].append({"id": "600", "body": args["comment"], "author": {"account_id": "jira-bot"}})
         return {"id": "600"}
 
     monkeypatch.setattr(planner, "call", post)
@@ -81,7 +82,7 @@ def test_resolved_mapping_is_required_and_bound_to_plan(modules, monkeypatch, tm
     monkeypatch.setattr(planner, "get_issue", lambda *_args, **_kwargs: control)
 
     def post(_tool, args):
-        control["comments"].append({"id": "601", "body": args["comment"]})
+        control["comments"].append({"id": "601", "body": args["comment"], "author": {"account_id": "jira-bot"}})
         return {"id": "601"}
 
     monkeypatch.setattr(planner, "call", post)
@@ -108,7 +109,7 @@ def test_missing_epic_repo_label_blocks_review(modules, monkeypatch, tmp_path):
     control = {"key": "RHCLOUD-101", "comments": []}
     monkeypatch.setattr(planner, "current_manifest_request", lambda _: {"parent": {"key": "RHCLOUD-100"}})
     monkeypatch.setattr(planner, "get_issue", lambda *_args, **_kwargs: control)
-    monkeypatch.setattr(planner, "call", lambda _tool, args: control["comments"].append({"id": "602", "body": args["comment"]}) or {"id": "602"})
+    monkeypatch.setattr(planner, "call", lambda _tool, args: control["comments"].append({"id": "602", "body": args["comment"], "author": {"account_id": "jira-bot"}}) or {"id": "602"})
     result = planner.publish_repository_review(manifest_path, review_path)
     assert result["unresolved"] == ["RHCLOUD-102"]
     assert "Add these repository labels to the Epic" in control["comments"][0]["body"]
@@ -134,7 +135,7 @@ def test_clarification_label_follows_current_repository_review(modules, monkeypa
     payload = {"tickets": [{"ticket_id": "RHCLOUD-102", "repository": None}, {"ticket_id": "RHCLOUD-103", "repository": "rbac-config"}],
                "needs_info": ["RHCLOUD-102"], "ticket_snapshot_hash": helper.ticket_plan_digest(helper.planner_ticket_snapshot(children, "customfield_1"))}
     body = "PLANNER: Planner update - Repository mapping\n```planner-repository-review\n" + json.dumps(payload) + "\n```\nPlanner request comment: 504"
-    control = {"key": "RHCLOUD-101", "comments": [{"body": body}]}
+    control = {"key": "RHCLOUD-101", "comments": [{"body": body, "author": {"account_id": "jira-bot"}}]}
     monkeypatch.setattr(actions, "checked_control", lambda *_args: control)
     monkeypatch.setattr(actions, "fresh_assessment", lambda *_args: (children, {}))
     monkeypatch.setattr(actions, "current_planner_plan", lambda *_args: {"current": False})
@@ -145,7 +146,7 @@ def test_clarification_label_follows_current_repository_review(modules, monkeypa
     assert updates == {"RHCLOUD-102": ["dev-bot-needs-info"], "RHCLOUD-103": []}
     payload["tickets"][0]["repository"] = "rbac-config"
     payload["needs_info"] = []
-    control["comments"].append({"body": "PLANNER: Planner update - Repository mapping\n```planner-repository-review\n" + json.dumps(payload) + "\n```\nRepository review request: 505"})
+    control["comments"].append({"author": {"account_id": "jira-bot"}, "body": "PLANNER: Planner update - Repository mapping\n```planner-repository-review\n" + json.dumps(payload) + "\n```\nRepository review request: 505"})
     updates.clear()
     actions.sync_needs_info({"control_key": "RHCLOUD-101"}, ("dev-bot-coordinator", "customfield_1", "bot"))
     assert updates == {"RHCLOUD-103": []}
@@ -153,7 +154,7 @@ def test_clarification_label_follows_current_repository_review(modules, monkeypa
 
 def test_handoff_pauses_for_pending_planner_request(modules, monkeypatch):
     _, actions = modules
-    control = {"key": "RHCLOUD-101", "comments": [{"id": "505", "body": "PLANNER: /coord plan"}]}
+    control = {"key": "RHCLOUD-101", "comments": [{"id": "505", "author": {"account_id": "human"}, "body": "PLANNER: /coord plan"}]}
     monkeypatch.setattr(actions, "checked_control", lambda *_args: control)
     with pytest.raises(ValueError, match="planner request is still pending"):
         actions.handoff({"control_key": "RHCLOUD-101", "ticket_key": "RHCLOUD-102"},
@@ -170,7 +171,7 @@ def test_new_request_carries_previous_mapping_from_jira(modules, monkeypatch):
                 "needs_info": ["RHCLOUD-102"]}
     previous_body = "PLANNER: Planner update - Repository mapping\n```planner-repository-review\n" + json.dumps(previous) + "\n```\nPlanner request comment: 504"
     control = {"key": "RHCLOUD-101", "fields": {"parent": {"key": "RHCLOUD-100"}, "labels": ["dev-bot-coordinator"], team_field: {"id": "42"},
-               "comment": {"comments": [{"id": "600", "body": previous_body}, {"id": "601", "body": "PLANNER: /coord plan RHCLOUD-102=rbac-config"}]}}}
+               "comment": {"comments": [{"id": "600", "body": previous_body, "author": {"account_id": "jira-bot"}}, {"id": "601", "author": {"account_id": "human"}, "body": "PLANNER: /coord plan RHCLOUD-102=rbac-config"}]}}}
     parent = {"key": "RHCLOUD-100", "fields": {"labels": ["repo:rbac-config"], "summary": "Epic", "description": "Goal"}}
     store = {item["key"]: item for item in (control, parent, child)}
     monkeypatch.setenv("BOT_LABEL", "dev-bot-coordinator")

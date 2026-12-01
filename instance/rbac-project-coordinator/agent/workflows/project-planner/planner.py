@@ -23,6 +23,7 @@ from coordinator_helpers import (  # noqa: E402
     comment_body,
     comments,
     fabric_setting,
+    is_bot_authored,
     key_of,
     labels,
     parent_key,
@@ -127,6 +128,8 @@ def current_request(
     comment_id: str,
     expected_parent: str | None = None,
 ) -> dict:
+    if not PARENT_KEY_RE.fullmatch(control_key) or not re.fullmatch(r"[1-9][0-9]*", comment_id):
+        raise ValueError("Invalid control ticket key or planner comment ID")
     if in_sandbox():
         if expected_parent is None:
             raise RuntimeError(
@@ -171,6 +174,8 @@ def current_request(
     request_index = items.index(matched[0])
     previous_review = None
     for item in reversed(items[:request_index]):
+        if not is_bot_authored(item):
+            continue
         candidate = review_from_comment(comment_body(item))
         if not candidate or candidate.get("ticket_snapshot_hash") != ticket_snapshot_hash:
             continue
@@ -188,6 +193,15 @@ def current_request(
     profiles = context.get("repositories") if isinstance(context, dict) else None
     if not isinstance(profiles, dict):
         raise ValueError("review-context.yaml must contain a repositories mapping")
+    docs_base = os.getenv("BOT_PLANNER_DOCS_BASE_URL", "").strip()
+    docs_repos = {
+        url.strip() for url in os.getenv("BOT_PLANNER_DOCS_ALLOWED_REPOSITORIES", "").split(",")
+        if url.strip()
+    }
+    for entry in repo_catalog.values():
+        url = entry.get("upstream") if isinstance(entry, dict) else None
+        if isinstance(url, str) and url.startswith(("https://github.com/", "https://gitlab.cee.redhat.com/")):
+            docs_repos.add(url)
     repository_context = {}
     for name, profile in profiles.items():
         if name not in repo_catalog or not isinstance(profile, dict):
@@ -209,8 +223,9 @@ def current_request(
         "repository_context": repository_context,
         "previous_repository_review": previous_review,
         "focus": focus,
-        "docs_base": os.getenv("BOT_PLANNER_DOCS_BASE_URL", "").strip(),
+        "docs_base": docs_base,
         "docs_glob": os.getenv("BOT_PLANNER_DOCS_GLOB", "").strip() or "*.md",
+        "docs_allowed_repositories": sorted(docs_repos),
         "warnings": [],
     }
     request_id = hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
@@ -252,6 +267,8 @@ def publish_repository_review(manifest_path: Path, review_path: Path) -> dict:
     control = get_issue(manifest["control_key"], comments=True)
     marker = f"Repository review request: {manifest['comment_id']}"
     for item in comments(control):
+        if not is_bot_authored(item):
+            continue
         body = comment_body(item)
         if marker in body.splitlines():
             if review_from_comment(body) != payload:
@@ -280,7 +297,10 @@ def publish_repository_review(manifest_path: Path, review_path: Path) -> dict:
 def require_repository_review(manifest: dict, plan: dict | None) -> None:
     control = get_issue(manifest["control_key"], comments=True)
     marker = f"Repository review request: {manifest['comment_id']}"
-    found = [review_from_comment(comment_body(item)) for item in comments(control) if marker in comment_body(item).splitlines()]
+    found = [
+        review_from_comment(comment_body(item)) for item in comments(control)
+        if is_bot_authored(item) and marker in comment_body(item).splitlines()
+    ]
     if len(found) != 1 or not isinstance(found[0], dict):
         raise ValueError("Publish the repository review before publishing the plan")
     review = found[0]
@@ -351,7 +371,8 @@ def publish(manifest_path: Path) -> dict:
     request = current_request(control_key, comment_id, expected_parent)
     if manifest["request_id"] != request["request_id"]:
         raise RuntimeError(f"{control_key}: the planner inputs changed after the plan was drafted")
-    require_repository_review(manifest, plan_data)
+    if plan_data is not None:
+        require_repository_review(manifest, plan_data)
     warnings = manifest["warnings"]
     parent = request["parent"]["key"]
     if not manifest.get("context_available"):

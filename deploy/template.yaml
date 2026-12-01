@@ -19,6 +19,12 @@ parameters:
   value: ""
 - name: BOT_PLANNER_DOCS_GLOB
   value: "*.md"
+- name: BOT_PLANNER_DOCS_ALLOWED_REPOSITORIES
+  value: ""
+- name: BOT_COORDINATOR_JIRA_BOT_ID
+  value: ""
+- name: BOT_COORDINATOR_JIRA_APPROVER_IDS
+  value: ""
 - name: BOT_TEAM_FIELD_ID
   value: ""
 - name: BOT_TEAM_ID
@@ -132,6 +138,12 @@ objects:
             value: ${BOT_PLANNER_DOCS_BASE_URL}
           - name: BOT_PLANNER_DOCS_GLOB
             value: ${BOT_PLANNER_DOCS_GLOB}
+          - name: BOT_PLANNER_DOCS_ALLOWED_REPOSITORIES
+            value: ${BOT_PLANNER_DOCS_ALLOWED_REPOSITORIES}
+          - name: BOT_COORDINATOR_JIRA_BOT_ID
+            value: ${BOT_COORDINATOR_JIRA_BOT_ID}
+          - name: BOT_COORDINATOR_JIRA_APPROVER_IDS
+            value: ${BOT_COORDINATOR_JIRA_APPROVER_IDS}
           - name: BOT_TEAM_FIELD_ID
             value: ${BOT_TEAM_FIELD_ID}
           - name: BOT_TEAM_ID

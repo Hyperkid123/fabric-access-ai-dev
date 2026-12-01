@@ -43,7 +43,7 @@ def docs_location(base: str, *, trusted_gitlab_base: str = "") -> tuple[str, str
     parts = relative_parts("/".join(unquote(part) for part in url.path.strip("/").split("/")))
     github = url.hostname == "github.com"
     trusted_gitlab_host = urlsplit(trusted_gitlab_base).hostname
-    is_gitlab_host = url.hostname == "gitlab.com" or url.hostname.startswith("gitlab.")
+    is_gitlab_host = url.hostname in {"gitlab.com", "gitlab.cee.redhat.com"}
     if not github and not is_gitlab_host and url.hostname != trusted_gitlab_host:
         raise ValueError("Project documentation must use GitHub or a GitLab host")
     if github:
@@ -74,6 +74,16 @@ def docs_location(base: str, *, trusted_gitlab_base: str = "") -> tuple[str, str
         raise ValueError("invalid documentation ref")
     repo = f"https://{url.hostname}/" + "/".join(quote(part, safe="") for part in owner_repo)
     return repo.removesuffix(".git"), ref, folder, "" if github else "/-", kind
+
+
+def allowed_docs_repositories(request: dict) -> set[str]:
+    """Resolve approved repository coordinates from runner settings."""
+    base = request.get("docs_base", "")
+    entries = [base, *request.get("docs_allowed_repositories", [])]
+    return {
+        docs_location(entry, trusted_gitlab_base=base)[0]
+        for entry in entries if entry
+    }
 
 
 def git(directory: Path, *args: str) -> bytes:
@@ -126,7 +136,10 @@ def read_project_docs(
                     continue
                 parsed_url = urlsplit(location)
                 if parsed_url.scheme:
-                    docs_location(location, trusted_gitlab_base=request.get("docs_base", ""))
+                    repo, *_ = docs_location(location, trusted_gitlab_base=request.get("docs_base", ""))
+                    if repo not in allowed_docs_repositories(request):
+                        warnings.append(f"Project documentation repository in {source.get('key', 'the control ticket')} is not configured.")
+                        continue
                 else:
                     relative_parts(location)
             except ValueError:
@@ -205,17 +218,20 @@ def read_git_docs(request: dict, source: dict, location: str, directory: Path) -
         else:
             if not request["docs_base"]:
                 return [], [f"Relative Git project documentation `{location}` needs BOT_PLANNER_DOCS_BASE_URL."]
-            repo, ref, folder, web_prefix, kind = docs_location(request["docs_base"])
+            repo, ref, folder, web_prefix, kind = docs_location(request["docs_base"], trusted_gitlab_base=request["docs_base"])
             if kind != "tree":
                 raise ValueError("BOT_PLANNER_DOCS_BASE_URL must identify a repository or directory")
             path = "/".join([*folder, *relative_parts(location)])
             exact_blob = False
         if not pattern:
             raise ValueError("the project documentation filter is empty")
+        if repo not in allowed_docs_repositories(request):
+            raise ValueError("the project documentation repository is not configured")
         with tempfile.TemporaryDirectory(prefix="project-docs-") as scratch:
             git_dir = Path(scratch)
             git(git_dir, "init", "--bare", "--quiet")
-            git(git_dir, "fetch", "--no-tags", "--depth=1", "--", repo + ".git", ref)
+            git(git_dir, "-c", "http.followRedirects=false", "-c", "protocol.allow=never",
+                "-c", "protocol.https.allow=always", "fetch", "--no-tags", "--depth=1", "--", repo + ".git", ref)
             revision = git(git_dir, "rev-parse", "FETCH_HEAD").decode().strip()
             records = git(git_dir, "ls-tree", "-rlz", revision, *( ["--", path] if path else [] ))
             documents = []
