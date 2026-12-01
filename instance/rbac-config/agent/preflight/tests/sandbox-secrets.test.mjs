@@ -17,7 +17,7 @@ const EXPECTED_SANDBOX = {
   "rbac-config-konflux": {},
   "rbac-config-pr-label": {
     SLACK_WEBHOOK_URL: reference("slack-webhook-url"),
-    FABRIC_JIRA_PROJECT: reference("bot-jira-project"),
+    FABRIC_JIRA_PROJECT: "RHCLOUD",
   },
   "rbac-config-review": {
     FABRIC_JIRA_COMPONENT_ID_INSIGHTS_CHROME: reference("bot-jira-component-id-insights-chrome"),
@@ -25,10 +25,9 @@ const EXPECTED_SANDBOX = {
   "rbac-project-coordinator": {},
 };
 
-// The PR-label project, review component, and Slack keys still supplied by App Interface.
+// The review component and Slack keys still supplied by App Interface.
 const EXPECTED_KEYS = [
   "bot-jira-component-id-insights-chrome",
-  "bot-jira-project",
   "slack-webhook-url",
 ].sort();
 
@@ -63,7 +62,12 @@ test("every reference renders from synthetic data and a missing component key fa
     const rendered = await renderSandboxEnvironment(profile.sandboxEnv, reader);
     assert.equal(Object.keys(rendered).length, Object.keys(profile.sandboxEnv).length);
     for (const [name, value] of Object.entries(rendered)) {
-      assert.ok(value.startsWith("synthetic:"), `${profile.name}:${name} rendered unexpectedly`);
+      const configured = profile.sandboxEnv[name];
+      if (scanSecretReferences(configured).length) {
+        assert.ok(value.startsWith("synthetic:"), `${profile.name}:${name} rendered unexpectedly`);
+      } else {
+        assert.equal(value, configured, `${profile.name}:${name} did not preserve its literal`);
+      }
     }
   }
   // Review Jira project, Team and labels come from the catalog; only the
