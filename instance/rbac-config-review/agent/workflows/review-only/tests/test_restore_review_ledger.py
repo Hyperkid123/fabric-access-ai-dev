@@ -12,8 +12,9 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from publication_artifacts import digest  # noqa: E402
 import restore_review_ledger as restore  # noqa: E402
-from review_ledger import append_to_body  # noqa: E402
+from review_ledger import append_to_body, encode_risk_assessment  # noqa: E402
 
 
 REPO = "org/rbac"
@@ -26,12 +27,40 @@ REVIEW_ENDPOINT = f"{PR_ENDPOINT}/reviews/{REVIEW}"
 FINDINGS = [{"id": "F1", "status": "addressed", "severity": "nit", "source_dimensions": []}]
 
 
+def risk_assessment(head=HEAD, base=BASE):
+    return {
+        "risk": "low",
+        "explanation": "The change affects one permission default.",
+        "evidence_files": ["api.py"],
+        "head_sha": head,
+        "base_sha": base,
+    }
+
+
 def body(head=HEAD, base=BASE, count=2):
+    risk_marker = encode_risk_assessment(risk_assessment(head, base))
     return append_to_body(
         f"## Review {count + 1}\n\nAdjust defaults.\n\n"
+        f"Change risk: Low\n\n{risk_marker}\n\n"
         f"<!-- dev-review-bot:fabric-access-review:{head}:{base} -->",
         REPO, PR, head, base, count, FINDINGS,
     )
+
+
+def artifact_bundle():
+    artifacts = {
+        "ledger": FINDINGS,
+        "inline_comments": [],
+        "context_question_comments": None,
+        "context_response_comments": None,
+        "risk_assessment": risk_assessment(),
+        "comment_links": None,
+    }
+    return {
+        "version": 1,
+        "sha256": {name: digest(value) for name, value in artifacts.items()},
+        "artifacts": artifacts,
+    }
 
 
 @pytest.fixture
@@ -47,9 +76,12 @@ def runner(monkeypatch, tmp_path):
         assert command[3:] == (["--paginate", "--slurp"] if command[2].endswith("/comments") else [])
         return subprocess.CompletedProcess(command, 0, json.dumps(responses[command[2]]), "")
 
+    publication = {"body": body()}
     pending = {
         "repo": REPO, "pr": PR, "head_sha": HEAD, "base_sha": BASE, "operation": "review",
-        "publication_body": body(), "publication_json": {"body": body()}, "update_count": 2,
+        "publication_body": publication["body"], "publication_json": publication,
+        "publication_sha256": digest(publication), "publication_artifacts": artifact_bundle(),
+        "update_count": 2,
     }
     task = {"external_key": TASK, "source_type": "github", "instance_id": "review-instance",
             "status": "in_progress", "metadata": {"review_id": REVIEW, "pending_publication": pending}}
@@ -86,6 +118,11 @@ def test_restores_validated_body_for_pending_retry(runner, capsys):
     output = json.loads(capsys.readouterr().out)
     assert output["source"] == "pending"
     assert json.loads(Path(output["ledger_path"]).read_text()) == FINDINGS
+    artifacts = output["publication_artifacts"]
+    assert json.loads(Path(artifacts["publication"]).read_text())["body"] == body()
+    assert json.loads(Path(artifacts["inline_comments"]).read_text()) == []
+    assert json.loads(Path(artifacts["risk_assessment"]).read_text()) == risk_assessment()
+    assert Path(output["pending_state_path"]).is_file()
     assert f"{REVIEW_ENDPOINT}/comments" in [command[2] for command in commands]
 
 

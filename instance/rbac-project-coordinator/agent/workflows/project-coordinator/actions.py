@@ -8,6 +8,7 @@ authorization. Outputs one JSON object; failures exit nonzero.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -548,9 +549,9 @@ def handoff(
         if blocked:
             raise ValueError(f"{ticket_key} is blocked: {'; '.join(blocked['reasons'])}")
         if ticket_key in assessment["waiting"]:
-            dependencies = ticket.get("blockers", []) if ticket else []
+            dependencies = assessment.get("waiting_reasons", {}).get(ticket_key, [])
             detail = ", ".join(dependencies) or "an incomplete or external dependency"
-            raise ValueError(f"{ticket_key} is waiting on blocking dependency: {detail}")
+            raise ValueError(f"{ticket_key} is waiting on unresolved transitive prerequisites: {detail}")
         if ticket and ticket["implementation_labeled"]:
             raise ValueError(f"{ticket_key} is already released to the implementation bot")
         raise ValueError(f"{ticket_key} is not a runnable ticket in the lowest incomplete phase")
@@ -1501,6 +1502,75 @@ def comment_control(request: dict, config: tuple[str, str, str]) -> dict:
     return {"control_key": key_of(control), "commented": True, "action_id": action_id}
 
 
+def report_events(request: dict, config: tuple[str, str, str]) -> dict:
+    """Post idempotent Jira notices for human-ready work and reopened prerequisites."""
+    control = checked_control(request["control_key"], config)
+    children, assessment = fresh_assessment(control, config)
+    if assessment["gaps"]:
+        raise ValueError("Cannot report plan events: " + "; ".join(assessment["gaps"]))
+    current_plan = current_planner_plan(control, children, config[1], set(load_project_repos()))
+    if not current_plan["current"] or current_plan.get("questions"):
+        raise ValueError("A current planner plan with resolved questions is required to report plan events")
+
+    notices: list[dict] = []
+
+    def emit(event_type: str, event: dict, comment_type: str, body: str, next_step: str) -> None:
+        identity = json.dumps(event, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        digest = hashlib.sha256(identity.encode("utf-8")).hexdigest()[:24]
+        result = comment_control({
+            "control_key": key_of(control),
+            "action_id": f"event:{event_type}:{digest}",
+            "comment_type": comment_type,
+            "body": body,
+            "next_steps": [next_step],
+        }, config)
+        notices.append({"event": event_type, "key": event["key"], **result})
+
+    for event in assessment["dependency_risks"]:
+        prerequisites = event.get("prerequisite_details") or []
+        prerequisite_text = ", ".join(
+            f"{item['key']} ({item['status']})" for item in prerequisites
+        ) or ", ".join(event.get("incomplete_prerequisites") or [])
+        external_prerequisites = event.get("external_prerequisites") or []
+        if external_prerequisites:
+            prerequisite_text += (
+                "; external prerequisites: " + ", ".join(external_prerequisites)
+            )
+        emit(
+            "dependency-risk",
+            {
+                "key": event["key"],
+                "status": event["status"],
+                "status_updated": event.get("status_updated", ""),
+                "assignee_id": event.get("assignee_id", ""),
+                "prerequisites": prerequisites,
+                "external_prerequisites": event.get("external_prerequisites", []),
+            },
+            "Dependency risk",
+            f"{event['key']} is {event['status']} while prerequisite work is incomplete: {prerequisite_text}. Recheck the dependency before continuing downstream work.",
+            f"Confirm the current state of {prerequisite_text} and pause or resume {event['key']} accordingly.",
+        )
+
+    for event in assessment["human_ready"]:
+        dependencies = ", ".join(event.get("dependencies") or []) or "none"
+        owner = event.get("assignee_id") or "the assigned Jira owner"
+        emit(
+            "human-ready",
+            {
+                "key": event["key"],
+                "owner": owner,
+                "status": event["status"],
+                "status_updated": event.get("status_updated", ""),
+                "dependencies": event.get("dependencies", []),
+                "prerequisite_history": event.get("prerequisite_history", []),
+            },
+            "Human ready",
+            f"{event['key']} is ready for its human owner ({owner}). Status: {event['status']}. Dependencies: {dependencies}.",
+            f"The owner of {event['key']} can start the approved work.",
+        )
+    return {"control_key": key_of(control), "notices": notices, "notice_count": len(notices)}
+
+
 def dispatch(request: dict) -> dict:
     config = require_config()
     action = request.get("action")
@@ -1520,6 +1590,8 @@ def dispatch(request: dict) -> dict:
         return create_tickets(request, config)
     if action == "comment":
         return comment_control(request, config)
+    if action == "report-events":
+        return report_events(request, config)
     raise ValueError("Unknown coordinator action")
 
 

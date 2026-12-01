@@ -12,7 +12,17 @@ WORKFLOW_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(WORKFLOW_DIR))
 
 import build_context as context  # noqa: E402
-from impact_analysis import changed_lines  # noqa: E402
+from impact_analysis import changed_lines, parse_file_inventory  # noqa: E402
+
+
+def git_inventory_result(args, path):
+    if len(args) <= 3 or args[3] != "diff":
+        return None
+    if "--raw" in args:
+        return f":100644 100644 {'a' * 40} {'b' * 40} M\0{path}\0"
+    if "--numstat" in args:
+        return f"1\t1\t{path}\0"
+    return None
 
 
 def test_diff_terms_prefers_changed_contract_identifiers():
@@ -27,6 +37,25 @@ def test_diff_terms_prefers_changed_contract_identifiers():
     assert "inventory.read_hosts" in terms
     assert "api/old-hosts" in terms
     assert "unchanged_permission" not in terms
+
+
+def test_parse_file_inventory_covers_modes_renames_and_binary_files():
+    raw = (
+        f":100644 100755 {'a' * 40} {'b' * 40} M\0script.sh\0"
+        f":100644 100644 {'c' * 40} {'d' * 40} R100\0old.bin\0new.bin\0"
+    )
+    numstat = "1\t1\tscript.sh\0-\t-\t\0old.bin\0new.bin\0"
+
+    files = parse_file_inventory(raw, numstat)
+
+    assert files[0]["path"] == "script.sh"
+    assert files[0]["mode_changed"] is True
+    assert files[0]["binary"] is False
+    assert files[1]["status"] == "R100"
+    assert files[1]["old_path"] == "old.bin"
+    assert files[1]["path"] == "new.bin"
+    assert files[1]["paths"] == ["old.bin", "new.bin"]
+    assert files[1]["binary"] is True
 
 
 def test_fetch_doc_uses_resolved_sha(monkeypatch):
@@ -87,13 +116,19 @@ def test_build_snapshots_related_code_and_any_number_of_docs(tmp_path, monkeypat
             return json.dumps({"headRefOid": sha, "baseRefOid": "b" * 40, "title": "Permission fix"})
         if args[:3] == ["gh", "pr", "diff"]:
             return "+permission = 'inventory.read_hosts'\n"
+        inventory = git_inventory_result(args, "permissions.py")
+        if inventory is not None:
+            return inventory
         raise AssertionError(args)
 
     monkeypatch.setattr(context, "run", fake_run)
     monkeypatch.setattr(context, "update_pr_checkout", lambda *_args: sha)
     monkeypatch.setattr(context, "update_related_repo", lambda *_args: "c" * 40)
     monkeypatch.setattr(context, "find_matches", lambda *_args: ["permissions.py:12:inventory.read_hosts"])
-    monkeypatch.setattr(context, "fetch_doc", lambda url: ("# Doc\n", url.replace("/main/", f"/{'d' * 40}/")))
+    monkeypatch.setattr(context, "fetch_doc_source", lambda url: (
+        "# Doc\n", url.replace("/main/", f"/{'d' * 40}/"),
+        {"repo": "org/docs", "sha": "d" * 40, "file": url.rsplit("/", 1)[-1]},
+    ))
     result = context.build("insights-rbac", 42, sha, "b" * 40, tmp_path / "snapshots")
     assert len(result["docs"]) == 3
     assert all(Path(doc["path"]).suffix == ".txt" for doc in result["docs"])
@@ -101,6 +136,7 @@ def test_build_snapshots_related_code_and_any_number_of_docs(tmp_path, monkeypat
     assert result["related"][0]["sha"] == "c" * 40
     assert result["related"][0]["matches"] == ["permissions.py:12:inventory.read_hosts"]
     assert result["pr"]["checkout_path"].endswith("project-kessel__insights-rbac--42")
+    assert result["pr"]["file_inventory"][0]["path"] == "permissions.py"
     assert Path(result["pr"]["diff_path"]).read_text().startswith("+permission")
     assert Path(result["manifest_path"]).is_file()
 
@@ -138,6 +174,9 @@ def test_build_uses_final_head_line_numbers_for_a_multi_commit_pr(tmp_path, monk
             return json.dumps({"headRefOid": head, "baseRefOid": base})
         if args[:3] == ["gh", "pr", "diff"]:
             return intermediate if "--patch" in args else consolidated
+        inventory = git_inventory_result(args, "api.py")
+        if inventory is not None:
+            return inventory
         raise AssertionError(args)
 
     monkeypatch.setattr(context, "run", fake_run)

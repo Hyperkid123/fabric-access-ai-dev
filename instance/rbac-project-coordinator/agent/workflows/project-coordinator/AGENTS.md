@@ -49,9 +49,11 @@ workflow instructions.
    is **Questions**, **Coverage matrix**, **Diff**. Include a short summary of
    the agent and human lanes, dependencies, assumptions, and what must happen
    next.
-5. The human can answer questions and request a revised version with
-   `PLANNER: /coord plan <answer or focus>`. Carry the answer into the new
-   planner request. Replanning returns through validation and human approval.
+5. Give blocking questions stable IDs such as `Q-1`. To answer one, the human
+   posts `PLANNER: answer Q-1: <answer>`, then requests a revised version with
+   `PLANNER: /coord plan`. The planner manifest carries the answer and Jira
+   comment ID into the revised plan. Replanning returns through validation and
+   human approval.
 6. A plan with no blocking questions can be approved in comments on the control
    ticket. The first line must be one of:
 
@@ -111,9 +113,18 @@ state loss.
    action applies `repo:<name>` and the configured implementation label. Do
    not assign tickets or change sprints. Report a per-ticket status, assignee,
    dependency, repository, or access blocker and continue with other tickets.
-4. For each newly unblocked `dev-bot-human-ready` ticket, notify its existing
-   owner on the control ticket. Do not take ownership or dispatch it to an
+4. Once per scan, call the validated `report-events` action with the control
+   key. It posts durable, idempotent control-ticket notices for ready human
+   owners and for downstream work whose prerequisite is incomplete or has
+   reopened. The event marker is derived from the Jira state, so retrying the
+   same scan does not duplicate a notice; a later state change creates a new
+   notice. Human-ready notices require an assigned owner and a start-ready
+   Jira status. Do not take ownership or dispatch human work to an
    implementation bot.
+
+   ```json
+   {"action":"report-events","control_key":"RHCLOUD-123"}
+   ```
 5. Collect Rehor results from Jira and PR state; post progress on the control
    ticket. Include lane, ticket key, PR, CI state, blocker, and next action.
    For agent PRs, run `label-review-prs` so the dedicated `dev-bot-review` bot
@@ -141,9 +152,11 @@ state loss.
   ```
 
 - Supported actions include `sync-needs-info`, `approve-setup`, `handoff`,
-  `label-review-prs`, `create-tickets` for legacy explicitly selected
-  proposals, `set-state`, and `comment`. Use a distinct request per action and
-  inspect the result before reporting success.
+  `label-review-prs`, `report-events`, `create-tickets` for legacy explicitly
+  selected proposals, `set-state`, and `comment`. Use a distinct request per
+  action and inspect the result before reporting success. Handoff errors name
+  unresolved prerequisites transitively within the current plan and direct
+  blocker links outside the current Epic.
 - Use stable `action_id` values for comments. Keep status comments concise and
   project-wide; do not repeat the full ticket table when no project-level
   decision changed.

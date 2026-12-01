@@ -28,6 +28,8 @@ from coordinator_helpers import (  # noqa: E402
     labels,
     parent_key,
     planner_focus,
+    planner_coordination,
+    planner_question_answer,
     planner_receipt,
     implementation_children,
     linked_issues,
@@ -155,6 +157,30 @@ def current_request(
         raise RuntimeError(f"{control_key}: planner command comment was removed or changed")
     if any(planner_receipt(item) == comment_id for item in items):
         raise RuntimeError(f"{control_key}: that planner command already has a published plan")
+    command_index = items.index(matched[0])
+    previous_plan_index = None
+    previous_plan = {}
+    for index in range(command_index - 1, -1, -1):
+        candidate = planner_coordination(items[index])
+        if candidate is not None:
+            previous_plan_index = index
+            previous_plan = candidate
+            break
+    prior_questions = []
+    answers: dict[str, dict] = {}
+    if previous_plan_index is not None:
+        prior_questions = [
+            item for item in previous_plan.get("questions", [])
+            if isinstance(item, dict) and re.fullmatch(r"Q-[1-9][0-9]*", str(item.get("id") or ""))
+        ]
+        prior_question_ids = {item["id"] for item in prior_questions}
+        for answer_comment in items[previous_plan_index + 1:command_index]:
+            answer = planner_question_answer(answer_comment)
+            if answer and answer["question_id"] in prior_question_ids:
+                answers[answer["question_id"]] = {
+                    **answer,
+                    "comment_id": str(answer_comment.get("id") or ""),
+                }
     plan_version = 1 + sum(1 for item in items if planner_receipt(item))
     parent_issue = get_issue(parent, fields="summary,description,labels,priority,issuetype,issuelinks")
     parent_context = issue_context(parent_issue)
@@ -223,6 +249,8 @@ def current_request(
         "repository_context": repository_context,
         "previous_repository_review": previous_review,
         "focus": focus,
+        "prior_questions": prior_questions,
+        "answers": [answers[key] for key in sorted(answers)],
         "docs_base": docs_base,
         "docs_glob": os.getenv("BOT_PLANNER_DOCS_GLOB", "").strip() or "*.md",
         "docs_allowed_repositories": sorted(docs_repos),
@@ -352,6 +380,7 @@ def publish(manifest_path: Path) -> dict:
                     "criterion_ids": item.get("criterion_ids", []),
                     "definition_of_done": item.get("definition_of_done", []),
                     "touched_modules": item.get("touched_modules", []),
+                    "touched_paths": item.get("touched_paths", []),
                 }
                 for item in plan_data.get("tickets", [])
                 for key in [str(item.get("id") or "")]
@@ -360,6 +389,7 @@ def publish(manifest_path: Path) -> dict:
             "plan_version": plan_data.get("plan_version"),
             "diff": plan_data.get("diff", []),
             "questions": plan_data.get("questions", []),
+            "question_resolutions": plan_data.get("question_resolutions", []),
             "assumptions": plan_data.get("assumptions", []),
             "tickets": plan_data.get("tickets", []),
         }, sort_keys=True) + "\n```\n"

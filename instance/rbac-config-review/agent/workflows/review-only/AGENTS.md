@@ -122,10 +122,14 @@ task changes, or publication. This applies to selected tracked `review`,
 `resume`, `verify`, and `feedback_check` work. Supply the selected repo/PR,
 pinned head/base, task key, and `work.status_review_id` from preflight. Do not
 accept an existing `work.ledger_path` on this path. For matching pending
-publication retries (`work.ledger_restore_pending` is `true`), the helper can
-restore the ledger, but private sandboxes do not restore the other required
-publication artifacts across cycles. Stop without publishing until those exact
-artifacts can be recovered; do not rebuild them or start a fresh review.
+publication retries (`work.ledger_restore_pending` is `true`), the helper
+restores and validates the complete sanitized publication bundle: prepared
+publication JSON, ledger, inline comments, risk assessment, context comments,
+and any finding-comment links. It writes each artifact into a fresh local
+directory and returns the paths as `publication_artifacts`, plus a fresh
+`pending_state_path` populated with the durable command/watermark fields and
+the restored local artifact paths. Use those exact files for the retry; do
+not rebuild or regenerate any artifact.
 
 Use the helper's `ledger_path` and `update_count` as the effective work fields
 for this cycle. If the reference, validated ledger, or required local artifact
@@ -398,11 +402,12 @@ watermark. Do not add comments arriving later to the current cycle: the next
 feedback check must see them.
 
 If `pending_publication` exists and its head/base match the preflight pair,
-resume from step 6 using its validated publication JSON, inline comments,
-counter, watermark, and command IDs. Its exact `publication_body` contains the
-new ledger payload; the applicable restoration path supplies `work.ledger_path`.
-Do not run the review or increment the counter again. If an artifact is
-missing, stop and report it rather than inventing a new count. If the pair
+resume from step 6 using the restored `publication_artifacts` paths and
+`pending_state_path`, counter, watermark, and command IDs. Its exact `publication_body` contains the new
+ledger payload; the restoration helper verifies it against the restored
+publication and ledger files. Do not run the review or increment the counter
+again. If an artifact is missing or mismatched, stop and report it rather than
+rebuilding it or inventing a new count. If the pair
 changed, check whether the bot's tracked summary (or,
 for an initial publication, a uniquely matching bot review) has exactly the
 pending publication's body. If so, recover its review ID and retain the pending ledger and
@@ -431,6 +436,12 @@ retryable.
    prints a manifest with local paths and revision links. If it
    reports a source error, inspect the affected scope and disclose the gap;
    do not claim to have checked it.
+   The manifest and impact report include the complete Git file inventory:
+   rename source and destination, binary status, and old/new file modes.
+   Use it for reviewer selection, risk assessment, and affected-area evidence,
+   including binary and mode-only changes. Inline findings still require a
+   changed text line in the pinned diff; never invent an anchor for a binary
+   or mode-only change.
 2. Read impact_path, the diff, surrounding code and tests in checkout_path,
    and relevant related-repo matches from the manifest. Search
    memory for codebase_pattern and review_feedback in the target repo and
@@ -588,6 +599,11 @@ retryable.
    each evidence reference an `R1`, `R2`, ... ID and place that ID beside the
    statement it supports in `evidence.explanation`; cite each ID exactly once.
    The renderer turns each in-text ID into a direct pinned-source link.
+   A document citation must resolve to the exact configured document in the
+   manifest by repository, resolved commit SHA, configured path, and line.
+   Do not cite an unconfigured path from a document repository. For a
+   `cross_repo` finding, a configured document does not satisfy the
+   cross-repository evidence requirement; cite related-repository code.
 
    Assign a unique ID to every finding (`F1`, `F2`, ...). IDs must be unique
    across the task ledger: keep prior IDs for carried findings and allocate
@@ -596,7 +612,8 @@ retryable.
    For removed lines, use the base SHA in evidence refs and side="removed"
    in the location; the validator checks the pinned PR diff. All locations
    must be changed lines.
-   A cross_repo finding needs a concrete related-repository code reference.
+   A cross_repo finding needs a concrete related-repository code reference;
+   documentation references alone do not qualify.
    Set `source_dimensions` to the names of the actual passes that found it;
    after deduplication retain the union. This field is required for every new
    finding and is retained in the ledger. Include dimensions in the status
@@ -767,9 +784,14 @@ retryable.
    publication retry.
 6. Write `pending-state.json` with the recovery metadata other than the body:
    `repo`, `pr`, head/base SHAs, `operation`, `publication_json_path`,
-   `inline_comments_path`, context-question and context-response comment paths,
-   ledger and manifest paths, `update_count`, cycle watermark,
-   risk-assessment path, command IDs, and preflight's `feedback_comment_ids`.
+   `inline_comments_path`, `context_question_comments_path`,
+   `context_response_comments_path`, `ledger_path`, `manifest_path`,
+   `update_count`, cycle watermark, `risk_assessment_path`, command IDs, and
+   preflight's `feedback_comment_ids`. Keep the publication, ledger, inline,
+   context-comment, risk-assessment, comment-link, and pending-state JSON files
+   in this cycle-specific directory. The persistence helper stores only these
+   validated public artifacts, hashes each artifact, and caps their combined
+   size.
    Set `operation` to `review` for a full review and `verify` for verification.
    Keep empty command/comment ID lists as `[]` and unavailable context-comment
    paths as `null`.
@@ -781,9 +803,10 @@ retryable.
      --pending-state <pending-state.json>
    ```
 
-   The script reads `publication.json` directly, stores its exact body and JSON
-   through Bot Memory `task_update`, and verifies the saved body and SHAs using
-   `task_get`; do not copy the body through the model. Do not replace this state
+   The script reads `publication.json` and the listed artifacts directly,
+   stores their validated JSON and digests with the exact body through Bot
+   Memory `task_update`, and verifies the saved bundle and SHAs using
+   `task_get`; do not copy artifact contents through the model. Do not replace this state
    with `publication_blocker` or stop after `--prepare-only`. If the script
    returns an actual error, preserve its exact response and leave the task
    retryable. Leave the task in progress. Re-read the PR head and base

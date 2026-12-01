@@ -15,7 +15,9 @@ Dispatch each pass to its `review_agent` with the dimension name, `guide_path`,
 and manifest path. The worker reads its guide, the matching plan entry in the
 manifest, and the pinned sources it needs. A recipe pass also receives its
 `context_path` when the plan lists one. Keep the full pinned diff, checkout,
-impact report, and declared related sources available. Let the architecture
+complete file inventory, impact report, and declared related sources available.
+The inventory includes renames, binary files, and mode changes; include them
+when reasoning about scope even when no text hunk exists. Let the architecture
 and cross-repository workers use the declared relationships and impact
 candidates in their guides. A candidate match needs supporting evidence.
 
@@ -43,11 +45,13 @@ Use the merged file's `completed_dimensions`, `failed_dimensions`, and
 stop before publication. For custom formatting retain each formatting
 pass's original JSON and require every formatting pass to complete.
 
-The script uses the catalog's title similarity, line proximity, and
-consensus thresholds. A group contains one finding per dimension and each
-pair must match. It uses the longest evidence as the canonical finding,
-keeps the highest severity in the group, and ranks by agreement, severity,
-and confidence. Findings below 0.7 confidence are filtered before grouping.
+The script uses the catalog's title similarity and consensus thresholds.
+Nearby lines can corroborate similar evidence but never merge two claims by
+location alone. A group contains one finding per dimension and each pair must
+match. It uses the longest evidence as the canonical finding, keeps the
+highest severity, and records each agreeing dimension, skill, repository,
+severity, and confidence. Findings below 0.7 confidence are filtered before
+grouping.
 
 ## Hand off to verification
 

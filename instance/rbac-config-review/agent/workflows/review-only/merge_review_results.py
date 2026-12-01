@@ -11,10 +11,22 @@ from pathlib import Path
 
 SEVERITY = {name: rank for rank, name in enumerate(("info", "low", "medium", "high", "critical"))}
 MIN_CONFIDENCE = 0.7
+STOP_WORDS = frozenset({
+    "a", "an", "and", "are", "as", "at", "be", "by", "for", "from", "in",
+    "is", "it", "of", "on", "or", "the", "to", "with", "when", "without",
+})
 
 
 def title_words(title: str) -> set[str]:
-    return set(re.sub(r"`[^`]*`", " ", title.casefold()).split())
+    return {
+        word for word in re.sub(r"`[^`]*`", " ", title.casefold()).split()
+        if word not in STOP_WORDS and len(word) > 2
+    }
+
+
+def similarity(left: object, right: object) -> float:
+    a, b = title_words(str(left or "")), title_words(str(right or ""))
+    return len(a & b) / len(a | b) if a or b else 0.0
 
 
 def nearby(left: dict, right: dict, line_range: int) -> bool:
@@ -28,10 +40,16 @@ def nearby(left: dict, right: dict, line_range: int) -> bool:
 def duplicate(left: dict, right: dict, jaccard: float, line_range: int) -> bool:
     if left["dimension"] == right["dimension"] or "info" in (left["severity"], right["severity"]):
         return False
-    if nearby(left, right, line_range):
-        return True
-    a, b = title_words(left["finding"]), title_words(right["finding"])
-    return bool(a or b) and len(a & b) / len(a | b) >= jaccard
+    title_similarity = similarity(left["finding"], right["finding"])
+    evidence_similarity = max(
+        similarity(left.get(field), right.get(field))
+        for field in ("impact", "evidence", "suggestion")
+    )
+    # Shared location is useful corroboration, but independent nearby findings
+    # stay separate unless their claims or supporting evidence also match.
+    return title_similarity >= jaccard or (
+        nearby(left, right, line_range) and evidence_similarity >= jaccard
+    )
 
 
 def valid_finding(finding: object) -> bool:
@@ -95,6 +113,16 @@ def merge_results(plan: dict, results: dict) -> dict:
                          "agreed_by": [item["dimension"] for item in group],
                          "agreed_by_skills": list(dict.fromkeys(item["source_skill"] for item in group
                                                                if item["source_skill"])),
+                         "reviewer_attributions": [
+                             {
+                                 "dimension": item["dimension"],
+                                 "source_skill": item.get("source_skill"),
+                                 "source_repo": item.get("source_repo"),
+                                 "severity": item["severity"],
+                                 "confidence": item["confidence"],
+                             }
+                             for item in group
+                         ],
                          "agreed_count": count, "consensus": count >= rules["consensus_threshold"]})
     findings.sort(key=lambda item: (item["agreed_count"], SEVERITY[item["severity"]], item["confidence"]),
                   reverse=True)
