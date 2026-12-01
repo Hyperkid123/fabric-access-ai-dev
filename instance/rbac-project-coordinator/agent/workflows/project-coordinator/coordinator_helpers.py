@@ -15,7 +15,7 @@ import yaml
 from jira_mcp import jira_call
 
 
-BOT_CATALOG_PATH = Path(__file__).resolve().parents[2] / "dev-bots.yaml"
+BOT_CATALOG_PATH = Path(__file__).resolve().parents[2] / "shared-agents.yaml"
 
 
 def bot_catalog_path() -> Path:

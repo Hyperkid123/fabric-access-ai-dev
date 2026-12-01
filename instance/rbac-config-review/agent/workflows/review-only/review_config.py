@@ -11,7 +11,7 @@ import yaml
 
 AGENT_DIR = Path(__file__).resolve().parents[2]
 CONFIG_PATH = AGENT_DIR / "review-context.yaml"
-BOT_CATALOG_PATH = AGENT_DIR.parent.parent / "rbac-project-coordinator" / "agent" / "dev-bots.yaml"
+BOT_CATALOG_PATH = AGENT_DIR.parent.parent / "rbac-project-coordinator" / "agent" / "shared-agents.yaml"
 DIMENSIONS_PATH = AGENT_DIR / "skills" / "dimensional-review" / "dimensions.yaml"
 _ID = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 _REPO_PART = re.compile(r"^[A-Za-z0-9_.-]+$")

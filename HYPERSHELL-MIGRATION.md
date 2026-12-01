@@ -123,7 +123,7 @@ PR draft and unmerged.
 10. Before enabling the coordinator, verify its OpenCode child receives
     `BOT_LABEL` and, when configured, `AGENTS_CONFIG_PATH`. The review bot and
     coordinator/planner resolve Team, Jira project, labels, and agent triggers
-    through `dev-bots.yaml`.
+    through `shared-agents.yaml`.
     Rehor #691 (merged as c66c16d, contained in the current pin 9114963)
     replaced the exact-name allowlist with generic config-driven
     forwarding: the Python bridge collects the variable NAMES the selected
@@ -149,7 +149,7 @@ PR draft and unmerged.
     immediately before each check executes, against the latest ESO-synced
     Secret. The current coordinator preflight still requires literal project,
     Team field, and implementation label parameters. They must be kept aligned
-    with `dev-bots.yaml` until dispatcher preflights read the catalog directly;
+    with `shared-agents.yaml` until dispatcher preflights read the catalog directly;
     the coordinator and planner validate catalog settings after launch. The dev-bot
     pin is 9114963, and the profile tests check the resolved-parameter schema.
     Deployment gates remain: the stage dispatcher image predates #694,
@@ -167,7 +167,7 @@ PR draft and unmerged.
 13. Jira creation settings are resolved in-process by the trusted
     `jira_create.py` helper and are not emitted as model tool output. For
     the review bot and coordinator/planner, Team name, ID, and field ID come
-    from the referenced top-level `teams` entry in `dev-bots.yaml`; Jira
+    from the referenced top-level `teams` entry in `shared-agents.yaml`; Jira
     project and labels also come from that entry. The Chrome component ID
     remains deployment supplied. The
     helper verifies the Team option and component before creating an issue.
@@ -206,7 +206,7 @@ matched non-empty preflights, the EU+US schedule windows, and focused
 `restore-review-ledger` tests. Those checks predate the bot-catalog Team
 migration. Active sandbox maps no longer include Team field, Team ID, or Team
 name values; the review bot and coordinator/planner read these from
-`dev-bots.yaml`. After rebasing onto current main, the review suite passed
+`shared-agents.yaml`. After rebasing onto current main, the review suite passed
 with the pinned Rehor files available in an isolated checkout, and the
 coordinator and planner suites passed. Dispatcher profile tests also passed
 against the pinned Rehor build. Discovery and schema validation do not establish

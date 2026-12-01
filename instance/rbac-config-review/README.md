@@ -67,13 +67,13 @@ repositories:
 ```
 
 The coordinator's implementation-bot routing is maintained in
-`instance/rbac-project-coordinator/agent/dev-bots.yaml`, separately from this
+`instance/rbac-project-coordinator/agent/shared-agents.yaml`, separately from this
 review context. It maps the implementation bot to its supported repositories
 and each repository's Jira labels; it does not affect review-bot queue
 selection.
 
 Jira follow-up issues use the team that owns the target repository in
-`dev-bots.yaml`: Console - Access for `insights-rbac`, Console - Kessel for
+`shared-agents.yaml`: Console - Access for `insights-rbac`, Console - Kessel for
 `inventory-api`, and Console - Framework for `insights-chrome`. The catalog
 defines each team's Jira project, Team ID, field, and labels. The Chrome
 component ID remains deployment supplied. Set `AGENTS_CONFIG_PATH` to an
@@ -107,7 +107,7 @@ The per-repository settings in this file are:
   present, the Jira creator sets that component on new issues. The Team name,
   Team ID, Team field ID, project, and labels come from the repository's owning
   team in the top-level `teams` mapping in
-  `instance/rbac-project-coordinator/agent/dev-bots.yaml`. A missing or
+  `instance/rbac-project-coordinator/agent/shared-agents.yaml`. A missing or
   ambiguous owning team blocks creation. No global creation toggle is used. A verified member
   can ask in natural language for a Jira ticket for an out-of-scope change or
   finding. A verifier-confirmed cross-repo finding with exactly one configured

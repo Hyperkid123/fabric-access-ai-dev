@@ -90,7 +90,6 @@ agents:
       - name: cloudwatch-aggregator
     role: implementation
     trigger:
-      source: scheduled
       github:
         labels:
           - dev-bot
@@ -111,7 +110,6 @@ agents:
       - name: cloudwatch-aggregator
     role: reviewer
     trigger:
-      source: scheduled
       github:
         labels:
           - dev-bot-review
@@ -130,7 +128,6 @@ agents:
       - name: cloudwatch-aggregator
     role: dependency-update
     trigger:
-      source: scheduled
       github:
         eligible_authors:
           - red-hat-konflux[bot]
@@ -151,7 +148,6 @@ agents:
       - name: cloudwatch-aggregator
     role: coordinator
     trigger:
-      source: scheduled
       jira:
         labels:
           - dev-bot-coordinator

@@ -21,7 +21,7 @@ fabric-access-ai-dev/
 │   │       └── personas/
 │   ├── rbac-config-konflux/      # Konflux PR-squash instance
 │   ├── rbac-project-coordinator/ # Jira coordinator with an independent planner workflow
-│   │   └── agent/dev-bots.yaml   # Runtime catalog of bot triggers and repo scope
+│   │   └── agent/shared-agents.yaml   # Runtime catalog of bot triggers and repo scope
 │   ├── rbac-config-pr-label/     # GitHub PR-label instance (label: dev-bot)
 │   │   └── agent/
 │   │       ├── instance.yaml        # workflow: ./workflows/pr-label
@@ -102,7 +102,7 @@ The review bot and coordinator/planner read the catalog for bot roles, Team
 references, trigger filters, repository scope, and per-repository Jira labels.
 Set `AGENTS_CONFIG_PATH` to an absolute path visible to the bot process to
 use a different catalog. If unset or empty, the bundled
-`instance/rbac-project-coordinator/agent/dev-bots.yaml` is used; a configured
+`instance/rbac-project-coordinator/agent/shared-agents.yaml` is used; a configured
 path that cannot be read stops the workflow.
 The dispatcher's coordinator preflight still requires literal `project`,
 `teamFieldId`, and `implementationLabel` parameters in
@@ -113,7 +113,7 @@ carry both the implementation agent's trigger label and a matching configured
 repository label, such as `repo:insights-rbac`. The coordinator applies both
 when it dispatches an approved ticket.
 Its canonical copy is
-`/Users/lpichler/Projects/ddr-context/dev-bots/dev-bots.yaml`; the copy under
+`/Users/lpichler/Projects/ddr-context/dev-bots/shared-agents.yaml`; the copy under
 `instance/` is bundled into the Fabric bot image. Repository scope is per bot,
 and the current implementation bot uses one repository label for each of its
 seven configured target repositories. Team values no longer come from
