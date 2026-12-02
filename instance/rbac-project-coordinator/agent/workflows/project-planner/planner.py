@@ -226,7 +226,8 @@ def current_request(
     profiles = context.get("repositories") if isinstance(context, dict) else None
     if not isinstance(profiles, dict):
         raise ValueError("review-context.yaml must contain a repositories mapping")
-    docs_base = os.getenv("BOT_PLANNER_DOCS_BASE_URL", "").strip()
+    docs_base = (os.getenv("FABRIC_PLANNER_DOCS_BASE_URL", "").strip()
+                 or os.getenv("BOT_PLANNER_DOCS_BASE_URL", "").strip())
     docs_repos = {
         url.strip() for url in os.getenv("BOT_PLANNER_DOCS_ALLOWED_REPOSITORIES", "").split(",")
         if url.strip()

@@ -15,6 +15,7 @@ requires:
   optional_env_vars:
     # The catalog defaults to the bundled shared-agents.yaml.
     - AGENTS_CONFIG_PATH
+    - FABRIC_PLANNER_DOCS_BASE_URL
     - BOT_PLANNER_DOCS_BASE_URL
     - BOT_PLANNER_DOCS_GLOB
     - BOT_PLANNER_DOCS_ALLOWED_REPOSITORIES

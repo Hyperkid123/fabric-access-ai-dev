@@ -130,6 +130,12 @@ objects:
             value: ${BOT_JIRA_PROJECT}
           - name: BOT_PLANNER_DOCS_BASE_URL
             value: ${BOT_PLANNER_DOCS_BASE_URL}
+          - name: FABRIC_PLANNER_DOCS_BASE_URL
+            valueFrom:
+              secretKeyRef:
+                name: ai-dev-bot-config
+                key: BOT_PLANNER_DOCS_BASE_URL
+                optional: true
           - name: BOT_PLANNER_DOCS_GLOB
             value: ${BOT_PLANNER_DOCS_GLOB}
           - name: BOT_PLANNER_DOCS_ALLOWED_REPOSITORIES

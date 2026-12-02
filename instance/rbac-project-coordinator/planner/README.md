@@ -162,12 +162,14 @@ Links in the context point to the fetched commits.
 
 ## Deployment
 
-The dispatcher reads the planner settings from the coordinator profile at
-`instance/rbac-project-coordinator`. The profile uses
-`https://gitlab.cee.redhat.com/project-kessel/ddr-context/` by default. The
-private runner routes corporate GitLab fetches through the authenticated
-services gateway. For the legacy coordinator deployment, set the planner
-parameters on `fabric-access-ai-coordinator-deploy.yml` in app-interface.
+The coordinator obtains the documentation base URL from the
+`BOT_PLANNER_DOCS_BASE_URL` key in the `ai-dev-bot-config` Vault secret. The
+dispatcher delivers it as `FABRIC_PLANNER_DOCS_BASE_URL` from the
+`fabric-access-rehor` tier-2 secret; legacy deployments read the same key
+from the `ai-dev-bot-config` Kubernetes secret. The private runner routes
+GitLab fetches through the authenticated services gateway. If no secret value
+is available, the planner accepts the legacy `BOT_PLANNER_DOCS_BASE_URL`
+deployment parameter.
 
 | Parameter | Value |
 |---|---|
