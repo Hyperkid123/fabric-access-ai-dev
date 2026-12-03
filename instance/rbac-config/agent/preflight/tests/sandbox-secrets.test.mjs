@@ -25,12 +25,14 @@ const EXPECTED_SANDBOX = {
   },
   "rbac-project-coordinator": {
     AGENTS_CONFIG_PATH: reference("AGENTS_CONFIG_PATH"),
+    FABRIC_PLANNER_DOCS_BASE_URL: reference("BOT_PLANNER_DOCS_BASE_URL"),
   },
 };
 
 // The catalog, review component and Slack keys supplied by App Interface.
 const EXPECTED_KEYS = [
   "AGENTS_CONFIG_PATH",
+  "BOT_PLANNER_DOCS_BASE_URL",
   "bot-jira-component-id-insights-chrome",
   "slack-webhook-url",
 ].sort();
@@ -92,4 +94,11 @@ test("every reference renders from synthetic data and a missing component key fa
       (error) => error.failure === "missing-key" && error.category === "configuration",
     );
   }
+  const withoutPlannerDocs = new Map(synthetic);
+  withoutPlannerDocs.delete("BOT_PLANNER_DOCS_BASE_URL");
+  const coordinator = profiles.find((item) => item.name === "rbac-project-coordinator");
+  await assert.rejects(
+    renderSandboxEnvironment(coordinator.sandboxEnv, async () => withoutPlannerDocs),
+    (error) => error.failure === "missing-key" && error.category === "configuration",
+  );
 });

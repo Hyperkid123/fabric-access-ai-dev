@@ -12,13 +12,11 @@ env:
   BOT_INCLUDE_BACKLOG: 'true'
   BOT_CONFIG_PATH: instance/rbac-project-coordinator
   BOT_EXECUTION_ENGINE: coordinator
-  # The private runner rewrites this Git host to the authenticated services
-  # gateway. No additional sandbox egress is needed.
-  BOT_PLANNER_DOCS_BASE_URL: https://gitlab.cee.redhat.com/project-kessel/ddr-context/
 # Jira Team, project, labels, and agent routing come from the shared catalog.
 sandbox:
   env:
     AGENTS_CONFIG_PATH: "${{ secret('fabric-access-rehor', 'AGENTS_CONFIG_PATH') }}"
+    FABRIC_PLANNER_DOCS_BASE_URL: "${{ secret('fabric-access-rehor', 'BOT_PLANNER_DOCS_BASE_URL') }}"
 preflights:
   - id: fabric-project-state
     with:

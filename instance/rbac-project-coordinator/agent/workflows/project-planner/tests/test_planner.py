@@ -103,6 +103,7 @@ def jira(planner, coordinator, monkeypatch, tmp_path):
     monkeypatch.setenv("BOT_LABEL", CONTROL_LABEL)
     monkeypatch.delenv("BOT_TEAM_FIELD_ID", raising=False)
     monkeypatch.delenv("BOT_PLANNER_DOCS_BASE_URL", raising=False)
+    monkeypatch.delenv("FABRIC_PLANNER_DOCS_BASE_URL", raising=False)
     monkeypatch.delenv("BOT_PLANNER_DOCS_GLOB", raising=False)
     return store, tmp_path
 
@@ -195,6 +196,15 @@ def test_handoff_settings_come_from_configured_env_only(planner, jira, monkeypat
 
     monkeypatch.delenv("BOT_LABEL", raising=False)
     assert planner.current_request("RHCLOUD-101", "504", "RHCLOUD-100")["control_key"] == "RHCLOUD-101"
+
+
+def test_planner_prefers_secret_docs_base(planner, jira, monkeypatch):
+    monkeypatch.setenv("BOT_PLANNER_DOCS_BASE_URL", "https://example.invalid/legacy/docs")
+    monkeypatch.setenv("FABRIC_PLANNER_DOCS_BASE_URL", "https://example.invalid/secret/docs")
+    request = planner.current_request("RHCLOUD-101", "504", "RHCLOUD-100")
+    assert request["docs_base"] == "https://example.invalid/secret/docs"
+    monkeypatch.setenv("FABRIC_PLANNER_DOCS_BASE_URL", "")
+    assert planner.current_request("RHCLOUD-101", "504", "RHCLOUD-100")["docs_base"] == "https://example.invalid/legacy/docs"
 
 
 def test_project_docs_require_an_approved_repository(planner, monkeypatch, tmp_path):
