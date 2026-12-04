@@ -6,11 +6,10 @@ Apply **major-tier** dependency update PRs from bot authors (e.g., `red-hat-konf
 
 ## Preflight
 
-Two preflight scripts run in order:
-1. `01-gh-pr-status.py` — monitors CI status on existing `pr_open` tasks and updates them (passed/failed/conflicts)
-2. `02-check-bot-prs.py` — finds repos with actionable major-tier bot PRs
+Rehor runs `gh-pr-status` to monitor CI status on existing `pr_open` tasks and
+`fabric-konflux-bot-prs` to find actionable major-tier bot PRs.
 
-The `02-check-bot-prs.py` script validates:
+The `fabric-konflux-bot-prs` preflight validates:
 - Agent is not at task capacity
 - At least one repo in `project-repos.json` has an open **major-tier** bot PR targeting that repo's default branch and changing a supported dependency manifest — see **Grouping by tier** below. There is no minimum count: a single major-tier PR is enough to act on, since each is handled solo anyway.
 - The source bot PR has no failed `on-pull-request` check.
@@ -69,7 +68,7 @@ The script detects which subdirectory each dependency file lives in (e.g., `./Pi
 
 ## Major Version Bumps Only
 
-This workflow only consolidates **major-tier** bumps. The script does **not** distinguish major, minor, or patch version bumps itself — it applies and lumps together whatever set of PRs it's given — so the preflight (`02-check-bot-prs.py`) does the classification up front and discards anything that isn't major tier before this agent ever sees it. Minor and patch bumps never appear in the preflight's `groups` output and must never be fed into the consolidation script by this workflow.
+This workflow only consolidates **major-tier** bumps. The script does **not** distinguish major, minor, or patch version bumps itself — it applies and lumps together whatever set of PRs it's given — so Rehor's `fabric-konflux-bot-prs` preflight does the classification up front and discards anything that isn't major tier before this agent ever sees it. Minor and patch bumps never appear in the preflight's `groups` output and must never be fed into the consolidation script by this workflow.
 
 **Every PR the preflight hands you should already be major tier — verify this before invoking the script, for every run, regardless of what CI outcome you expect.** A major bump can pass CI while still being wrong (e.g. a deprecated-but-still-compiling API silently misbehaving) — see **Handling a detected major bump** below. If you find a PR in the preflight's output that doesn't actually look major-tier on inspection, treat that as a suspected misclassification (see **Agent Responsibilities** below) rather than proceeding with it.
 
@@ -95,7 +94,7 @@ Also treat a PR as major (regardless of version numbers) if it carries an explic
 
 ### Grouping by tier
 
-The preflight (`02-check-bot-prs.py`) does this classification and grouping for you — its `groups` output per repo already reflects the policy below. Trust its grouping rather than re-deriving it, but understand the logic so you can sanity-check the output and handle each batch correctly:
+Rehor's `fabric-konflux-bot-prs` preflight does this classification and grouping for you — its `groups` output per repo already reflects the policy below. Trust its grouping rather than re-deriving it, but understand the logic so you can sanity-check the output and handle each batch correctly:
 
 - **Major PRs**: each major-tier PR gets its own solo group and its own branch/PR — **never** grouped with another major-tier PR, even for the same ecosystem, and even if that means running the script twice (or more) for the same ecosystem in one cycle. There is no minimum-batch-size concept for major: a group of one is the expected, normal shape, not a special case to skip. The script mechanically applies the version bump and regenerates lock files for that single PR; what makes major different is that the agent must follow up with the code-change investigation in **Handling a detected major bump** below before treating it as done — the script only bumps the manifest/lock, it does not know whether the codebase calls any of the APIs that changed. See **Single-PR ecosystem groups** in Failure Handling for the operational risk of running the script on a 1-PR batch (e.g. a missing package-manager binary) — that's a script-crash concern, not a reason to skip.
 
@@ -219,7 +218,7 @@ When the script skips a PR due to a conflict or apply failure, **do not accept t
 
 ## Agent Responsibilities
 
-**CRITICAL — stop after creating the task. Do NOT close original PRs. Do NOT set task status to `done`. The `gh_pr_status.py` preflight handles CI monitoring, original PR closure, and task completion on subsequent cycles — not this cycle.**
+**CRITICAL — stop after creating the task. Do NOT close original PRs. Do NOT set task status to `done`. Rehor's `gh-pr-status` preflight handles CI monitoring, original PR closure, and task completion on subsequent cycles — not this cycle.**
 
 When running this workflow:
 
@@ -230,7 +229,7 @@ When running this workflow:
 5. After the script completes, **check for any skipped PRs**. If the PR was skipped due to a conflict or apply failure, follow the **Conflict Resolution** steps above to resolve it before pushing.
 6. **Verify that the actual code change matches the bot PR title**. For the resulting PR, confirm the dependency name and version in the diff correspond to what the original bot PR title described. Flag any mismatch. The script's own "Applied successfully" message is not sufficient proof — it only confirms the file content changed, not that it changed to the *correct* version. Re-check the manifest (`Pipfile`/`package.json`/`go.mod`) against the source PR's intended version. A PR whose version doesn't match must be treated as unresolved — do not let it be closed as if it were successfully merged.
 7. For each major bump, follow **Handling a detected major bump** above to research breaking changes and produce its own separate PR.
-8. **Create a memory server task** with `status="pr_open"` for each PR produced (see Task Tracking below). This hands CI monitoring to `gh_pr_status.py` — do not poll `gh pr checks` in-session.
+8. **Create a memory server task** with `status="pr_open"` for each PR produced (see Task Tracking below). This hands CI monitoring to Rehor's `gh-pr-status` preflight — do not poll `gh pr checks` in-session.
 9. **STOP.** The cycle ends here. Do not close originals, do not set task to `done`. The next cycle's preflight detects CI results and triggers follow-up.
 10. Report:
    - How many major-tier PRs were processed, and for which ecosystems
@@ -246,7 +245,7 @@ This workflow uses the memory server task system. The preflight script checks ta
 
 ### Creating a task after PR creation
 
-After pushing the PR for a major bump, call the `task_add` MCP tool (from `bot-memory`) so `gh_pr_status.py` monitors CI automatically:
+After pushing the PR for a major bump, call the `task_add` MCP tool (from `bot-memory`) so Rehor's `gh-pr-status` preflight monitors CI automatically:
 
 ```
 task_add(
@@ -271,13 +270,13 @@ The `external_key` must include the **original bot PR number**, not just the rep
 
 ### Why this matters
 
-- **No in-session CI polling.** The built-in `gh_pr_status.py` preflight monitors `pr_open` tasks for free — no AI tokens spent waiting for CI.
+- **No in-session CI polling.** Rehor's `gh-pr-status` preflight monitors `pr_open` tasks for free — no AI tokens spent waiting for CI.
 - **Duplicate prevention.** The preflight skips a repo if a task with its key is already `in_progress`, `pr_open`, or `pr_changes`.
 - **Capacity management.** The preflight respects the task capacity cap (default 10) to avoid overloading the agent.
 
 ### CI result handling (happens on a LATER cycle, not the creation cycle)
 
-`gh_pr_status.py` monitors `pr_open` tasks automatically. When it detects CI results, it wakes the agent on a subsequent cycle. **CI passing is never sufficient by itself to close the original bot PRs. The originals are only closed once the consolidated PR is actually merged.** A green consolidated PR can still sit un-merged for days (awaiting a human reviewer, a merge freeze, etc.), and closing the originals early would strand the repo with no working fallback if the consolidated PR is later abandoned or force-pushed over.
+Rehor's `gh-pr-status` preflight monitors `pr_open` tasks automatically. When it detects CI results, it wakes the agent on a subsequent cycle. **CI passing is never sufficient by itself to close the original bot PRs. The originals are only closed once the consolidated PR is actually merged.** A green consolidated PR can still sit un-merged for days (awaiting a human reviewer, a merge freeze, etc.), and closing the originals early would strand the repo with no working fallback if the consolidated PR is later abandoned or force-pushed over.
 
 - **CI passes** → the agent should **not** move straight to awaiting-merge. Green CI does not confirm the absence of breaking changes for a major bump (see **Major Version Bumps Only** above). Instead, on the *first* wake after CI passes:
   - Post a comment on the consolidated PR summarizing the breaking-change research already done, tagging it as ready for human review

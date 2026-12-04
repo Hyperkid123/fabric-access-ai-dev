@@ -1,0 +1,49 @@
+name: Dispatcher profile tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  profiles:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "26"
+          cache: npm
+          cache-dependency-path: dev-bot/package-lock.json
+      - name: Build pinned dispatcher
+        working-directory: dev-bot
+        env:
+          NX_DAEMON: "false"
+        run: |
+          npm ci
+          npm run build -w @rehor/agent-dispatcher
+      - name: Validate all Fabric profiles
+        run: node --test instance/rbac-config/agent/preflight/tests/*.test.mjs
+
+  workflow-actions:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.15"
+      - run: python -m pip install pytest PyYAML
+      - name: Test workflow actions offline
+        run: >-
+          python -m pytest -q
+          instance/rbac-project-coordinator/agent/workflows/project-coordinator/tests
+          instance/rbac-project-coordinator/agent/workflows/project-planner/tests
+          instance/rbac-config-pr-label/agent/workflows/pr-label/tests
+          instance/rbac-config-review/agent/workflows/review-only/tests

@@ -21,7 +21,8 @@ automatically for a verifier-confirmed cross-repository finding with exactly
 one configured related-repository owner. Plan the issue content with the
 `jira-ticket-creator` subagent and create the issue through the trusted
 `jira_create.py` helper, which resolves the repo/team profile settings
-itself. Never update existing
+from the owning team's Jira project, Team ID, field, and labels in the agent
+catalog. Never update existing
 Jira issues.
 It also never writes to the shared RAG memory store — `memory_store`/
 `memory_delete` are denied in review-runner's permissions; it reads via

@@ -3,6 +3,19 @@ source: scheduled
 runtime: opencode
 provider: rehor-openai
 model: gpt-6.1-terra
+preflights:
+  - id: gh-pr-status
+    with:
+      task_key_prefix: "pr-label:"
+      review_bot_author: platex-rehor-bot
+      review_bot_markers:
+        - dev-review-bot
+        - fabric-access-finding
+        - fabric-access-review
+      feedback_bot_authors:
+        - coderabbitai
+        - coderabbitai[bot]
+  - fabric-pr-label
 envs:
   - slack
   - container-scan
@@ -27,25 +40,8 @@ env:
 sandbox:
   env:
     SLACK_WEBHOOK_URL: "${{ secret('fabric-access-rehor', 'slack-webhook-url') }}"
-    # Jira project for task creation, Vault-sourced like the coordinator's
-    # FABRIC_JIRA_PROJECT. In the sandbox it is required: missing means the
-    # guidance stops and reports a blocker. Only legacy deployments may use
-    # BOT_JIRA_PROJECT and then the instance default, until cutover.
-    FABRIC_JIRA_PROJECT: "${{ secret('fabric-access-rehor', 'bot-jira-project') }}"
-# Declarative preflights (REHOR-231): the stock gh-pr-status (scoped to this
-# workflow's pr-label:* tasks, with this instance's review-bot marked
-# comments counted as feedback) plus the labeled-PR discovery, both ported to
-# the dispatcher's TS engine (@rehor/preflights) instead of the Python set.
-preflights:
-  - id: gh-pr-status
-    with:
-      task_key_prefix: "pr-label:"
-      review_bot_author: platex-rehor-bot
-      review_bot_markers:
-        - dev-review-bot
-        - fabric-access-finding
-        - fabric-access-review
-  - fabric-pr-label
+    # The PR-label workflow still uses its own Jira project setting.
+    FABRIC_JIRA_PROJECT: RHCLOUD
 # Legacy KEDA windows of devbot-fabric-access-pr-label (deploy/template
 # defaults): EU and US working hours OR together; the dispatcher starts no
 # sessions outside them; in-flight sessions drain.

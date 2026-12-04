@@ -1,5 +1,5 @@
 ---
-description: Produces a technical implementation plan for one Jira planning request.
+description: Reviews ticket ownership and produces technical plans for Jira requests.
 mode: subagent
 model: rehor-openai/gpt-6.1-terra
 request:
@@ -17,5 +17,7 @@ permissions:
 ---
 
 Load the project-planning skill and use the supplied context manifest and its
-local snapshots to produce one Jira comment body as Markdown. Return the body
-to the caller. This role reads the planner context and drafts a technical plan.
+local snapshots. Return only the requested YAML mapping: either the repository
+review or the versioned plan. The caller writes the response beside the
+manifest and, for plans, runs the deterministic validator and publisher. This
+role does not write files or Jira.

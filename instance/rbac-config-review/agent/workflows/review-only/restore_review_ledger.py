@@ -9,15 +9,18 @@ import os
 import re
 import subprocess
 from pathlib import Path
+from uuid import uuid4
 
 from persist_pending_publication import resolve_memory_tools
 from public_comment_safety import ensure_public_content
+from publication_artifacts import ARTIFACT_PATHS, ArtifactError, digest, materialize, validate_bundle
 from resolve_review_threads import bot_login
 from review_ledger import (
     SHA_RE,
     EmptyPendingReview,
     LedgerPayloadMissing,
     decode_body,
+    risk_assessment_from_body,
     restore_from_review,
     write_cycle_ledger,
 )
@@ -74,13 +77,39 @@ def pending_payload(metadata: dict, repo: str, pr: int, head: str, base: str) ->
     publication = pending.get("publication_json")
     if not isinstance(body, str) or not isinstance(publication, dict) or publication.get("body") != body:
         raise RestoreError("Pending publication is missing its exact prepared body")
+    if pending.get("publication_sha256") != digest(publication):
+        raise RestoreError("Pending prepared publication digest does not match")
     payload = decode_body(body, repo, pr)
     ensure_public_content(body, "Pending status review")
     if (payload["head_sha"] != head or payload["base_sha"] != base
             or type(pending.get("update_count")) is not int
             or pending["update_count"] != payload["update_count"]):
         raise RestoreError("Pending publication ledger does not match its revision or count")
-    return payload
+    try:
+        artifacts = validate_bundle(pending.get("publication_artifacts"), repo, pr, head, base)
+        if (artifacts["ledger"] != payload["findings"]
+                or risk_assessment_from_body(body) != artifacts["risk_assessment"]):
+            raise ArtifactError("Pending publication artifacts do not match the prepared review body")
+        artifact_paths = materialize(
+            pending.get("publication_artifacts"), Path("data/review-context/restored-publications")
+            / f"{repo.replace('/', '--')}--{pr}--{head[:12]}--{base[:12]}--{uuid4().hex[:8]}",
+            repo, pr, head, base, publication,
+        )
+    except ArtifactError as exc:
+        raise RestoreError(str(exc)) from exc
+    durable_state = {
+        key: value for key, value in pending.items()
+        if key not in {"publication_json", "publication_body", "publication_sha256", "publication_artifacts"}
+    }
+    restored_state = {
+        **durable_state,
+        "publication_json_path": artifact_paths["publication"],
+        "manifest_path": None,
+        **{field: artifact_paths[name] for name, field in ARTIFACT_PATHS.items()},
+    }
+    state_path = Path(artifact_paths["publication"]).parent / "pending-state.json"
+    state_path.write_text(json.dumps(restored_state, ensure_ascii=False, indent=2) + "\n")
+    return {**payload, "artifact_paths": artifact_paths, "pending_state_path": str(state_path.resolve())}
 
 
 def restore(repo: str, pr: int, head: str, base: str, review_id: int,
@@ -104,12 +133,18 @@ def restore(repo: str, pr: int, head: str, base: str, review_id: int,
     # is validated by restore_from_review; only the live PR and pending body
     # must match the current work item's pair.
     require_current_revision(repo, pr, head, base)
-    path = write_cycle_ledger(repo, pr, head, base, payload["findings"])
-    return {
-        "ledger_path": str(Path(path).resolve()),
+    path = payload.get("artifact_paths", {}).get("ledger")
+    if not isinstance(path, str):
+        path = str(Path(write_cycle_ledger(repo, pr, head, base, payload["findings"])).resolve())
+    result = {
+        "ledger_path": path,
         "source": "pending" if use_pending else "review",
         "update_count": payload["update_count"],
     }
+    if use_pending:
+        result["publication_artifacts"] = payload["artifact_paths"]
+        result["pending_state_path"] = payload["pending_state_path"]
+    return result
 
 
 def main() -> None:

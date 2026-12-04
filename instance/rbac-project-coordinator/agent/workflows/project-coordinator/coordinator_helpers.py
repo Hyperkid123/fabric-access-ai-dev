@@ -1,0 +1,962 @@
+"""Shared Jira and plan helpers for coordinator actions and the planner."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+from collections import defaultdict
+from functools import lru_cache
+from pathlib import Path
+from urllib.parse import urlsplit, urlunsplit
+
+from jira_mcp import jira_call
+from fabric_agent_catalog import CatalogError, load_catalog
+
+
+BOT_CATALOG_PATH = Path(__file__).resolve().parents[2] / "shared-agents.yaml"
+
+
+def load_bot_catalog() -> dict:
+    """Read the configured catalog, or the bundled catalog by default."""
+    try:
+        return load_catalog(BOT_CATALOG_PATH)
+    except CatalogError as error:
+        raise ValueError("Bot catalog is unavailable or invalid") from error
+
+
+def load_project_repos() -> dict:
+    """Load the coordinator's configured repository allowlist."""
+    path = Path(__file__).resolve().parents[2] / "project-repos.json"
+    try:
+        repositories = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as error:
+        raise ValueError(f"Repository allowlist is unavailable or invalid: {path}") from error
+    if not isinstance(repositories, dict):
+        raise ValueError(f"Repository allowlist must be a mapping: {path}")
+    return repositories
+
+
+def bot_team_config(bot_id: str) -> dict:
+    """Read a bot's Jira team identity from the shared bot catalog."""
+    catalog = load_bot_catalog()
+    agents = catalog.get("agents") if isinstance(catalog, dict) else None
+    bot = agents.get(bot_id) if isinstance(agents, dict) else None
+    refs = bot.get("teams") if isinstance(bot, dict) else None
+    if not isinstance(refs, list) or len(refs) != 1 or not isinstance(refs[0], str) or not refs[0]:
+        raise ValueError(f"Bot catalog must define exactly one team reference for {bot_id}")
+    teams = catalog.get("teams") if isinstance(catalog, dict) else None
+    team = teams.get(refs[0]) if isinstance(teams, dict) else None
+    if not isinstance(team, dict):
+        raise ValueError(f"Bot catalog is missing team {refs[0]} for {bot_id}")
+    name = team.get("name")
+    team_id = team.get("jira_team_id")
+    field_id = team.get("jira_team_field_id")
+    project = team.get("jira-project")
+    jira_labels = team.get("jira_labels")
+    if not isinstance(name, str) or not name.strip():
+        raise ValueError(f"Bot catalog has an invalid team name for {bot_id}")
+    if not isinstance(team_id, str) or not team_id.strip():
+        raise ValueError(f"Bot catalog has an invalid Jira Team ID for {bot_id}")
+    if not isinstance(field_id, str) or not re.fullmatch(r"customfield_\d+", field_id):
+        raise ValueError(f"Bot catalog has an invalid Jira Team field ID for {bot_id}")
+    if not isinstance(project, str) or not re.fullmatch(r"[A-Z][A-Z0-9_]*", project):
+        raise ValueError(f"Bot catalog has an invalid Jira project for {bot_id}")
+    if (not isinstance(jira_labels, list)
+            or any(not isinstance(label, str) or not re.fullmatch(r"[A-Za-z0-9:_-]+", label) for label in jira_labels)
+            or len(jira_labels) != len(set(jira_labels))):
+        raise ValueError(f"Bot catalog has invalid Jira labels for {bot_id}")
+    return {"name": name.strip(), "jira_team_id": team_id.strip(), "jira_team_field_id": field_id,
+            "jira-project": project, "jira_labels": jira_labels}
+
+PHASE_RE = re.compile(r"^phase:(\d{2})$")
+JQL_VALUE_RE = re.compile(r"^[A-Za-z0-9:_-]+$")
+COMPLETE_STATUSES = frozenset({"done", "closed", "resolved", "release pending"})
+START_STATUSES = frozenset({"new", "backlog", "refinement", "to do"})
+UNASSIGNED_MARKERS = frozenset({"", "unassigned", "unassigned user"})
+PLANNER_COMMAND = re.compile(r"PLANNER:[ \t]*/coord[ \t]+plan(?:[ \t]+(.+))?", re.IGNORECASE)
+PLANNER_ANSWER = re.compile(r"PLANNER:[ \t]+answer[ \t]+(Q-[1-9][0-9]*):[ \t]*(.+)", re.IGNORECASE)
+PLANNER_HEADING = "PLANNER: Planner update - Technical plan"
+PLANNER_RECEIPT = "Planner request comment:"
+COORD_STATES = frozenset(
+    {
+        "dev-bot-coordinator:needs-plan",
+        "dev-bot-coordinator:active",
+        "dev-bot-coordinator:blocked",
+        "dev-bot-coordinator:complete",
+    }
+)
+OWN_COMMENT_PREFIX = "Coordinator update"
+COORDINATOR_ROLE_PREFIX = "COORDINATOR:"
+AGENT_READY_LABEL = "dev-bot-agent-ready"
+HUMAN_READY_LABEL = "dev-bot-human-ready"
+NEEDS_INFO_LABEL = "dev-bot-needs-info"
+PAGE_SIZE = 50
+PLAN_TICKET_LABEL_PREFIX = "plan-ticket:"
+ACCOUNT_ID_RE = re.compile(r"[A-Za-z0-9:_-]{1,128}")
+PLAN_APPLICATION_PREFIX = "Coordinator plan application:"
+
+
+def jira_author_id(comment: dict) -> str:
+    author = comment.get("author")
+    account = (author.get("accountId") or author.get("account_id")) if isinstance(author, dict) else None
+    return account if isinstance(account, str) and ACCOUNT_ID_RE.fullmatch(account) else ""
+
+
+@lru_cache(maxsize=1)
+def authenticated_jira_bot_id(endpoint: str) -> str:
+    from bot.sandbox_transport import mcp_headers, no_redirect_client
+
+    route = urlsplit(endpoint)
+    headers = mcp_headers("jira", endpoint)
+    if route.scheme != "https" or route.path != "/jira/mcp" or not headers:
+        raise RuntimeError("Coordinator Jira identity requires the authenticated services gateway")
+    target = urlunsplit((route.scheme, route.netloc, "/jira/rest/api/2/myself", "", ""))
+    try:
+        with no_redirect_client(headers=headers, timeout=15) as client:
+            response = client.get(target)
+            response.raise_for_status()
+            account = jira_author_id({"author": response.json()})
+    except Exception:
+        raise RuntimeError("Could not verify the coordinator Jira account") from None
+    if not account:
+        raise RuntimeError("The services gateway returned no Jira account ID")
+    return account
+
+
+def coordinator_bot_id() -> str:
+    return authenticated_jira_bot_id(os.getenv("JIRA_MCP_URL", "").rstrip("/"))
+
+
+def is_bot_authored(comment: dict) -> bool:
+    author = jira_author_id(comment)
+    return bool(author and author == coordinator_bot_id())
+
+
+def fields(issue: dict) -> dict:
+    nested = issue.get("fields")
+    return nested if isinstance(nested, dict) else issue
+
+
+def value(issue: dict, field: str):
+    return fields(issue).get(field, issue.get(field))
+
+
+def is_assigned(assignee: object) -> bool:
+    """Treat Jira's explicit Unassigned placeholder like an empty assignee."""
+    if assignee is None:
+        return False
+    if isinstance(assignee, str):
+        return assignee.strip().casefold() not in UNASSIGNED_MARKERS
+    if isinstance(assignee, list):
+        return any(is_assigned(item) for item in assignee)
+    if isinstance(assignee, dict):
+        for display_name_key in ("displayName", "display_name"):
+            display_name = assignee.get(display_name_key)
+            if (
+                isinstance(display_name, str)
+                and display_name.strip().casefold() in UNASSIGNED_MARKERS
+            ):
+                return False
+        identifier_keys = ("accountId", "account_id", "name", "key", "username", "emailAddress", "id")
+        identifiers = [
+            assignee.get(key)
+            for key in identifier_keys
+            if isinstance(assignee.get(key), (str, int))
+            and not isinstance(assignee.get(key), bool)
+            and str(assignee.get(key)).strip()
+        ]
+        if identifiers:
+            return any(
+                str(identifier).strip().casefold() not in UNASSIGNED_MARKERS
+                for identifier in identifiers
+            )
+        for key in ("value", "user", "assignee"):
+            if assignee.get(key) is not None:
+                return is_assigned(assignee[key])
+        return bool(assignee)
+    return bool(assignee)
+
+
+def key_of(issue: dict | str | None) -> str:
+    if isinstance(issue, str):
+        return issue
+    if isinstance(issue, dict):
+        return str(issue.get("key") or issue.get("issue_key") or "")
+    return ""
+
+
+def team_id(issue: dict, field_id: str) -> str:
+    """Read Jira Team IDs across the field shapes returned by Jira/MCP."""
+    def extract(raw, *, allow_scalar: bool = True) -> str:
+        if isinstance(raw, dict):
+            for key in ("id", "teamId", "team_id", "teamID"):
+                item = raw.get(key)
+                if item is not None and not isinstance(item, (dict, list)):
+                    result = str(item).strip()
+                    if result:
+                        return result
+            for key in ("team", "option", "value", "data"):
+                item = raw.get(key)
+                if isinstance(item, (dict, list)):
+                    result = extract(item, allow_scalar=False)
+                    if result:
+                        return result
+                elif isinstance(item, (int, float)) and not isinstance(item, bool):
+                    return str(item)
+                elif isinstance(item, str) and re.fullmatch(r"[A-Za-z0-9_-]+", item.strip()):
+                    return item.strip()
+            return ""
+        if isinstance(raw, list):
+            ids = {extract(item, allow_scalar=False) for item in raw}
+            ids.discard("")
+            return next(iter(ids)) if len(ids) == 1 else ""
+        if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+            return str(raw)
+        if isinstance(raw, str):
+            item = raw.strip()
+            if item.startswith(("{", "[")):
+                try:
+                    parsed = json.loads(item)
+                except json.JSONDecodeError:
+                    parsed = None
+                if isinstance(parsed, (dict, list)):
+                    return extract(parsed, allow_scalar=False)
+            return item if allow_scalar else ""
+        return ""
+
+    return extract(value(issue, field_id))
+
+
+def labels(issue: dict) -> list[str]:
+    return list(value(issue, "labels") or [])
+
+
+def implementation_children(siblings: list[dict], control: dict, field_id: str) -> list[dict]:
+    control_team = team_id(control, field_id)
+    if not control_team:
+        return []
+    return [
+        issue for issue in siblings
+        if key_of(issue) != key_of(control)
+        and team_id(issue, field_id) == control_team
+    ]
+
+
+def parent_key(issue: dict) -> str:
+    return (
+        key_of(value(issue, "parent"))
+        or key_of(value(issue, "epic_key"))
+        or key_of(value(issue, "epicKey"))
+    )
+
+
+def status_name(issue: dict) -> str:
+    status = value(issue, "status") or {}
+    return str(status.get("name", "") if isinstance(status, dict) else status)
+
+
+def is_complete(issue: dict) -> bool:
+    return status_name(issue).lower() in COMPLETE_STATUSES
+
+
+def comments(issue: dict) -> list[dict]:
+    direct = issue.get("comments")
+    if isinstance(direct, list):
+        items = direct
+    else:
+        comment_field = value(issue, "comment") or {}
+        items = (comment_field.get("comments") or []) if isinstance(comment_field, dict) else []
+    comment_field = value(issue, "comment") or {}
+    total = comment_field.get("total") if isinstance(comment_field, dict) else None
+    if isinstance(total, int) and total > len(items):
+        raise RuntimeError(f"Jira returned only {len(items)} of {total} comments on {key_of(issue)}")
+    return items
+
+
+def comment_body(comment: dict) -> str:
+    body = comment.get("body") or ""
+    if isinstance(body, str):
+        stripped = body.strip()
+        if stripped.startswith(("{", "[")):
+            try:
+                parsed = json.loads(stripped)
+            except json.JSONDecodeError:
+                parsed = None
+            if isinstance(parsed, (dict, list)):
+                body = parsed
+            else:
+                return body
+        else:
+            return body
+
+    parts: list[str] = []
+
+    def collect(node) -> None:
+        if isinstance(node, list):
+            for item in node:
+                collect(item)
+            return
+        if not isinstance(node, dict):
+            return
+        node_type = node.get("type")
+        if node_type == "text":
+            text = node.get("text")
+            if isinstance(text, str):
+                parts.append(text)
+            return
+        if node_type == "mention":
+            attrs = node.get("attrs") or {}
+            text = attrs.get("text") if isinstance(attrs, dict) else None
+            if isinstance(text, str):
+                parts.append(text)
+            return
+        content = node.get("content")
+        if node_type == "codeBlock":
+            attrs = node.get("attrs") or {}
+            language = attrs.get("language") if isinstance(attrs, dict) else None
+            if not isinstance(language, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", language):
+                language = ""
+            parts.append(f"```{language}\n")
+            if isinstance(content, list):
+                collect(content)
+            parts.append("\n```\n")
+            return
+        if isinstance(content, list):
+            collect(content)
+        elif isinstance(node.get("text"), str):
+            parts.append(node["text"])
+        if node_type in {"paragraph", "heading", "listItem", "blockquote", "codeBlock"}:
+            parts.append("\n")
+
+    collect(body)
+    flattened = "".join(parts).strip()
+    return flattened if flattened else json.dumps(body, sort_keys=True)
+
+
+def is_own_comment(comment: dict) -> bool:
+    """Recognize coordinator comments after Jira normalizes Markdown to ADF."""
+    if not is_bot_authored(comment):
+        return False
+    body = comment_body(comment)
+    lines = [line.strip() for line in body.splitlines() if line.strip()]
+    if not lines:
+        return False
+    heading = lines[0].lstrip("#").strip().casefold()
+    if heading.startswith(COORDINATOR_ROLE_PREFIX.casefold()):
+        heading = heading[len(COORDINATOR_ROLE_PREFIX):].strip()
+    prefix = OWN_COMMENT_PREFIX.casefold()
+    if heading == prefix or heading.startswith(prefix + " -"):
+        return True
+    return any(line.startswith("Coordinator action:") for line in lines[-2:])
+
+
+def planner_focus(comment: dict) -> str | None:
+    """Only a first-line PLANNER route can request a technical plan."""
+    if not jira_author_id(comment) or is_bot_authored(comment):
+        return None
+    lines = comment_body(comment).strip().splitlines()
+    if not lines:
+        return None
+    match = PLANNER_COMMAND.fullmatch(lines[0].strip())
+    if match:
+        return "\n".join([match[1] or "", *lines[1:]]).strip()
+    return None
+
+
+def planner_question_answer(comment: dict) -> dict | None:
+    """Read one explicitly linked answer to a question from the prior plan."""
+    if is_own_comment(comment):
+        return None
+    lines = comment_body(comment).strip().splitlines()
+    if not lines:
+        return None
+    match = PLANNER_ANSWER.fullmatch(lines[0].strip())
+    if not match:
+        return None
+    answer = "\n".join([match[2], *lines[1:]]).strip()
+    if not answer:
+        return None
+    return {"question_id": match[1].upper(), "answer": answer}
+
+
+def planner_receipt(comment: dict) -> str | None:
+    if not is_bot_authored(comment):
+        return None
+    lines = comment_body(comment).strip().splitlines()
+    if not lines or not lines[0].lstrip("#").strip().casefold().startswith("planner: planner update -"):
+        return None
+    marker = re.fullmatch(rf"{re.escape(PLANNER_RECEIPT)} ([1-9][0-9]*)", lines[-1].strip())
+    return marker[1] if marker else None
+
+
+def planner_coordination(comment: dict) -> dict | None:
+    """Read the planner's machine-readable Jira label assignments."""
+    body = comment_body(comment)
+    if not planner_receipt(comment) or not body.splitlines()[0].strip().casefold().startswith(PLANNER_HEADING.casefold()):
+        return None
+    match = re.search(r"```planner-coordination\s*(.*?)\s*```", body, re.IGNORECASE | re.DOTALL)
+    if not match:
+        return None
+    try:
+        proposal = json.loads(match[1])
+    except json.JSONDecodeError:
+        return None
+    return proposal if isinstance(proposal, dict) else None
+
+
+def is_coordination_feedback(comment: dict) -> bool:
+    lines = comment_body(comment).strip().splitlines()
+    routed_to_coordinator = bool(lines and lines[0].strip().casefold().startswith(COORDINATOR_ROLE_PREFIX.casefold()))
+    return bool(routed_to_coordinator and jira_author_id(comment) and not is_bot_authored(comment))
+
+
+def plan_application_marker(comment_id: str, plan_digest: str) -> str:
+    return f"{PLAN_APPLICATION_PREFIX} {comment_id} {plan_digest}"
+
+
+def plan_application_started(items: list[dict], comment_id: str, plan_digest: str) -> bool:
+    marker = plan_application_marker(comment_id, plan_digest)
+    return any(is_bot_authored(item) and marker in comment_body(item).splitlines() for item in items)
+
+
+def search_all(jql: str, requested_fields: str = "*all") -> list[dict]:
+    """Walk both Jira Cloud cursor pages and Server/DC offset pages."""
+    issues: list[dict] = []
+    offset = 0
+    token = None
+    seen_tokens: set[str] = set()
+    for _ in range(100):
+        args = {"jql": jql, "fields": requested_fields, "limit": PAGE_SIZE}
+        if token:
+            args["page_token"] = token
+        elif offset:
+            args["start_at"] = offset
+        result = jira_call("jira_search", args)
+        if not isinstance(result, dict) or result.get("isError") or result.get("success") is False:
+            raise RuntimeError(f"Jira search failed: {jql}")
+        page = result.get("issues")
+        if not isinstance(page, list):
+            raise RuntimeError(f"Jira search returned no issue list: {jql}")
+        issues.extend(page)
+        next_token = result.get("next_page_token") or result.get("nextPageToken")
+        if next_token:
+            if next_token in seen_tokens:
+                raise RuntimeError("Jira search repeated a page token")
+            seen_tokens.add(next_token)
+            token = next_token
+            continue
+        total = result.get("total", -1)
+        if isinstance(total, int) and total >= 0 and len(issues) < total:
+            offset += len(page)
+            if not page:
+                raise RuntimeError("Jira search stopped before total")
+            continue
+        return issues
+    raise RuntimeError("Jira search exceeded 100 pages")
+
+
+def get_issue(issue_key: str) -> dict:
+    issue = jira_call("jira_get_issue", {"issue_key": issue_key, "fields": "*all", "comment_limit": 100})
+    if not isinstance(issue, dict) or issue.get("isError") or issue.get("success") is False:
+        raise RuntimeError(f"Jira issue unavailable: {issue_key}")
+    return issue
+
+
+def linked_issues(issue: dict) -> tuple[set[str], set[str]]:
+    """Return (blockers, related) from Jira's directional issue links."""
+    blockers: set[str] = set()
+    related: set[str] = set()
+    for link in value(issue, "issuelinks") or []:
+        link_type = link.get("type") or {}
+        name = str(link_type.get("name") or "").lower()
+        inward = link.get("inwardIssue") or link.get("inward_issue")
+        outward = link.get("outwardIssue") or link.get("outward_issue")
+        other = key_of(inward or outward)
+        if not other:
+            continue
+        if "relate" in name:
+            related.add(other)
+        if inward and ("block" in name or "block" in str(link_type.get("inward") or "").lower()):
+            blockers.add(other)
+    return blockers, related
+
+
+def cyclic_dependencies(blockers_by_key: dict[str, set[str]]) -> bool:
+    visiting: set[str] = set()
+    visited: set[str] = set()
+
+    def visit(key: str) -> bool:
+        if key in visiting:
+            return True
+        if key in visited:
+            return False
+        visiting.add(key)
+        for blocker in blockers_by_key.get(key, set()):
+            if blocker in blockers_by_key and visit(blocker):
+                return True
+        visiting.remove(key)
+        visited.add(key)
+        return False
+
+    return any(visit(key) for key in blockers_by_key)
+
+
+def summarize_child(issue: dict) -> dict:
+    blockers, _ = linked_issues(issue)
+    issue_labels = labels(issue)
+    assignee = value(issue, "assignee")
+    return {
+        "key": key_of(issue),
+        "summary": value(issue, "summary") or "",
+        "status": status_name(issue),
+        "status_updated": str(
+            value(issue, "statuscategorychangedate") or value(issue, "updated") or ""
+        ),
+        "phase_labels": sorted(label for label in issue_labels if PHASE_RE.fullmatch(label)),
+        "repo_labels": sorted(label for label in issue_labels if label.startswith("repo:")),
+        "implementation_labeled": False,  # filled by build_snapshot
+        "blockers": sorted(blockers),
+        "assignee": is_assigned(assignee),
+        "assignee_id": assignee_identity(assignee),
+        "description": str(value(issue, "description") or "")[:2000],
+    }
+
+
+def ticket_plan_snapshot(
+    children: list[dict],
+    team_field_id: str,
+    implementation_label: str,
+) -> dict[str, dict]:
+    """Capture same-Team ticket fields that can change the approved plan."""
+    snapshot = {}
+    for issue in sorted(children, key=key_of):
+        blockers, related = linked_issues(issue)
+        issue_labels = labels(issue)
+        priority = value(issue, "priority") or {}
+        issue_type = value(issue, "issuetype") or value(issue, "issue_type") or {}
+        snapshot[key_of(issue)] = {
+            "summary": str(value(issue, "summary") or "").strip(),
+            "description": str(value(issue, "description") or ""),
+            "priority": str(priority.get("name") or priority.get("id") or "")
+            if isinstance(priority, dict) else str(priority),
+            "issue_type": str(issue_type.get("name") or "")
+            if isinstance(issue_type, dict) else str(issue_type),
+            "team_id": team_id(issue, team_field_id),
+            "assignee": assignee_identity(value(issue, "assignee")),
+            "phase_labels": sorted(label for label in issue_labels if PHASE_RE.fullmatch(label)),
+            "repo_labels": sorted(label for label in issue_labels if label.startswith("repo:")),
+            "planning_labels": sorted(
+                label for label in issue_labels
+                if not PHASE_RE.fullmatch(label)
+                and not label.startswith("repo:")
+                and not label.startswith("dev-bot-coordinator:")
+                and label not in {implementation_label, AGENT_READY_LABEL, HUMAN_READY_LABEL, NEEDS_INFO_LABEL}
+            ),
+            "blockers": sorted(blockers),
+            "related": sorted(related),
+        }
+    return snapshot
+
+
+def ticket_plan_changes(
+    previous: object,
+    current: dict[str, dict],
+    implementation_label: str,
+) -> dict:
+    """Compare membership and plan inputs, ignoring ordinary execution progress."""
+    if not isinstance(previous, dict):
+        return {
+            "baseline_missing": True,
+            "added": [],
+            "removed": [],
+            "changed": [],
+        }
+    old_keys, new_keys = set(previous), set(current)
+    added = [{"key": key, "ticket": current[key]} for key in sorted(new_keys - old_keys)]
+    removed = [{"key": key, "ticket": previous[key]} for key in sorted(old_keys - new_keys)]
+    changed = []
+    plan_fields = {
+        "summary",
+        "description",
+        "priority",
+        "issue_type",
+        "team_id",
+        "phase_labels",
+        "repo_labels",
+        "planning_labels",
+        "blockers",
+        "related",
+        "assignee",
+    }
+    for key in sorted(old_keys & new_keys):
+        old_ticket = previous[key]
+        new_ticket = current[key]
+        if not isinstance(old_ticket, dict):
+            changed.append({"key": key, "fields": {"ticket": {"before": old_ticket, "after": new_ticket}}})
+            continue
+        fields_changed = {
+            field: {"before": old_ticket.get(field), "after": new_ticket.get(field)}
+            for field in sorted(plan_fields)
+            if old_ticket.get(field) != new_ticket.get(field)
+        }
+        # Older task snapshots included bot labels in planning_labels. Ignore
+        # those during the one-time snapshot format transition.
+        old_planning_labels = old_ticket.get("planning_labels")
+        new_planning_labels = new_ticket.get("planning_labels")
+        if isinstance(old_planning_labels, list) and isinstance(new_planning_labels, list):
+            old_user_labels = sorted(
+                label for label in old_planning_labels
+                if label != implementation_label
+            )
+            new_user_labels = sorted(
+                label for label in new_planning_labels
+                if label != implementation_label
+            )
+            if old_user_labels == new_user_labels:
+                fields_changed.pop("planning_labels", None)
+        if fields_changed:
+            changed.append({"key": key, "fields": fields_changed})
+    return {
+        "baseline_missing": False,
+        "added": added,
+        "removed": removed,
+        "changed": changed,
+    }
+
+
+def ticket_plan_digest(snapshot: dict[str, dict]) -> str:
+    """Bind a published plan approval to the exact ticket state it described."""
+    raw = json.dumps(snapshot, sort_keys=True, default=str, separators=(",", ":"))
+    return hashlib.sha256(raw.encode()).hexdigest()
+
+
+def planner_ticket_snapshot(children: list[dict], team_field_id: str) -> dict[str, dict]:
+    """Hash only ticket scope inputs; planner-assigned phase/repo labels are outputs."""
+    snapshot = {}
+    for issue in sorted(children, key=key_of):
+        blockers, related = linked_issues(issue)
+        priority = value(issue, "priority") or {}
+        issue_type = value(issue, "issuetype") or value(issue, "issue_type") or {}
+        snapshot[key_of(issue)] = {
+            "summary": str(value(issue, "summary") or "").strip(),
+            "description": str(value(issue, "description") or ""),
+            "priority": str(priority.get("name") or priority.get("id") or "") if isinstance(priority, dict) else str(priority),
+            "issue_type": str(issue_type.get("name") or "") if isinstance(issue_type, dict) else str(issue_type),
+            "team_id": team_id(issue, team_field_id),
+            "assignee": assignee_identity(value(issue, "assignee")),
+            "blockers": sorted(blockers),
+            "related": sorted(related),
+        }
+    return snapshot
+
+
+def assignee_identity(assignee: object) -> str:
+    """Return a stable Jira assignee identifier for planner routing."""
+    if isinstance(assignee, dict):
+        return str(assignee.get("accountId") or assignee.get("name") or assignee.get("key") or "")
+    if isinstance(assignee, str):
+        return assignee.strip()
+    return ""
+
+
+def current_planner_plan(
+    control: dict, children: list[dict], team_field_id: str, repository_names: set[str],
+) -> dict:
+    """Return the newest planner assignment block and whether it covers current tickets."""
+    expected_tickets = {key_of(item) for item in children}
+    current_hash = ticket_plan_digest(planner_ticket_snapshot(children, team_field_id))
+    items = comments(control)
+    for comment in reversed(items):
+        if not planner_receipt(comment):
+            continue
+        proposal = planner_coordination(comment)
+        if proposal is None:
+            return {
+                "comment_id": str(comment.get("id") or ""),
+                "assignments": {},
+                "current": False,
+                "input_snapshot_hash": None,
+                "current_snapshot_hash": current_hash,
+            }
+        plan_comment_id = str(comment.get("id") or "")
+        plan_digest = ticket_plan_digest(proposal)
+        applying = plan_application_started(items, plan_comment_id, plan_digest)
+        assignments = proposal.get("ticket_assignments")
+        plan_tickets = proposal.get("tickets") if isinstance(proposal.get("tickets"), list) else []
+        proposals = {
+            str(item.get("id")) for item in plan_tickets
+            if isinstance(item, dict) and re.fullmatch(r"P-[1-9][0-9]*", str(item.get("id") or ""))
+        }
+        removed = {
+            str(item.get("id")) for item in plan_tickets
+            if isinstance(item, dict) and item.get("action") == "remove_from_epic"
+            and re.fullmatch(r"[A-Z][A-Z0-9_]*-[1-9][0-9]*", str(item.get("id") or ""))
+        }
+        generated = {
+            label.removeprefix(PLAN_TICKET_LABEL_PREFIX): key_of(child)
+            for child in children
+            for label in labels(child)
+            if label.startswith(PLAN_TICKET_LABEL_PREFIX)
+        }
+        original_children = [child for child in children if key_of(child) not in set(generated.values())]
+        original_keys = {key_of(item) for item in original_children}
+        live_snapshot = planner_ticket_snapshot(original_children, team_field_id)
+        current_hash = ticket_plan_digest(live_snapshot)
+        expected_plan_ids = original_keys | proposals | removed
+        source_snapshot = proposal.get("input_ticket_snapshot")
+        valid = (
+            isinstance(assignments, dict)
+            and set(assignments) == expected_plan_ids
+        )
+        if isinstance(source_snapshot, dict):
+            valid = valid and set(source_snapshot) == original_keys | removed
+            valid = valid and ticket_plan_digest(source_snapshot) == proposal.get("input_snapshot_hash")
+            planned_by_id = {
+                str(item.get("id")): item for item in plan_tickets if isinstance(item, dict)
+            }
+            for key in original_keys & set(source_snapshot):
+                source = source_snapshot[key]
+                live = live_snapshot[key]
+                if not isinstance(source, dict):
+                    valid = False
+                    continue
+                assignment = assignments.get(key) if isinstance(assignments, dict) else None
+                planned_dependencies = set(assignment.get("dependencies", [])) if isinstance(assignment, dict) else set()
+                planned_dependencies = {generated.get(dep, dep) for dep in planned_dependencies}
+                planned_dependencies &= expected_tickets
+                stable_fields = {"priority", "issue_type", "team_id", "assignee", "related"}
+                planned = planned_by_id.get(key, {})
+                allowed_text = {(source.get("summary"), source.get("description"))}
+                if planned.get("action") in {"refine", "split"}:
+                    if applying:
+                        allowed_text.add(tuple(str(planned.get(field) or "").strip() for field in ("summary", "description")))
+                live_text = (live.get("summary"), live.get("description"))
+                if live_text not in allowed_text or any(source.get(field) != live.get(field) for field in stable_fields):
+                    valid = False
+                original_blockers = set(source.get("blockers", []))
+                actual_blockers = set(live.get("blockers", []))
+                if actual_blockers != original_blockers and not (
+                    applying and original_blockers <= actual_blockers <= (original_blockers | planned_dependencies)
+                ):
+                    valid = False
+            for key in removed:
+                if key in original_keys:
+                    continue
+                if key not in source_snapshot:
+                    valid = False
+        else:
+            valid = valid and proposal.get("input_snapshot_hash") == current_hash
+        if valid:
+            for plan_id, assignment in assignments.items():
+                if (not isinstance(assignment, dict)
+                        or not PHASE_RE.fullmatch(str(assignment.get("phase") or ""))
+                        or assignment.get("repository") not in repository_names
+                        or assignment.get("lane", "agent") not in {"agent", "human"}):
+                    valid = False
+                    break
+        mapped_assignments = {}
+        if isinstance(assignments, dict):
+            for plan_id, assignment in assignments.items():
+                if plan_id in removed and plan_id not in expected_tickets:
+                    continue
+                ticket_key = generated.get(plan_id, plan_id)
+                mapped = dict(assignment) if isinstance(assignment, dict) else {}
+                mapped["dependencies"] = [generated.get(dep, dep) for dep in mapped.get("dependencies", [])]
+                mapped_assignments[ticket_key] = mapped
+        return {
+            "comment_id": str(comment.get("id") or ""),
+            "plan_digest": plan_digest,
+            "application_started": applying,
+            "input_ticket_snapshot": source_snapshot,
+            "assignments": mapped_assignments,
+            "current": bool(valid),
+            "input_snapshot_hash": proposal.get("input_snapshot_hash"),
+            "current_snapshot_hash": proposal.get("input_snapshot_hash") if isinstance(source_snapshot, dict) else current_hash,
+            "plan_version": proposal.get("plan_version"),
+            "diff": proposal.get("diff") if isinstance(proposal.get("diff"), list) else [],
+            "questions": proposal.get("questions") if isinstance(proposal.get("questions"), list) else [],
+            "question_resolutions": proposal.get("question_resolutions")
+            if isinstance(proposal.get("question_resolutions"), list) else [],
+            "assumptions": proposal.get("assumptions") if isinstance(proposal.get("assumptions"), list) else [],
+            "tickets": proposal.get("tickets") if isinstance(proposal.get("tickets"), list) else [],
+        }
+    return {
+        "comment_id": None,
+        "assignments": {},
+        "current": False,
+        "input_snapshot_hash": None,
+        "current_snapshot_hash": current_hash,
+        "plan_version": None,
+        "diff": [],
+        "questions": [],
+        "question_resolutions": [],
+        "assumptions": [],
+        "tickets": [],
+    }
+
+
+def evaluate(control: dict, children: list[dict], repo_names: set[str], implementation_label: str) -> dict:
+    """Mechanical plan checks. The agent still judges requirement quality."""
+    control_labels = labels(control)
+    gaps: list[str] = []
+    state_labels = [label for label in control_labels if label in COORD_STATES]
+    if len(state_labels) > 1:
+        gaps.append("Control ticket has multiple coordinator state labels")
+    if any(PHASE_RE.fullmatch(label) for label in control_labels):
+        gaps.append("Phase labels belong on implementation tickets, not the control ticket")
+    if implementation_label in control_labels:
+        gaps.append("Control ticket has the implementation bot label")
+
+    allowed_repos = {label[5:] for label in control_labels if label.startswith("repo:")}
+    if not allowed_repos:
+        gaps.append("Control ticket needs one or more allowed repo: labels")
+    unknown = allowed_repos - repo_names
+    if unknown:
+        gaps.append(f"Control ticket has unknown repos: {', '.join(sorted(unknown))}")
+
+    tickets = [summarize_child(issue) for issue in children]
+    for ticket, issue in zip(tickets, children):
+        ticket["implementation_labeled"] = implementation_label in labels(issue)
+    by_key = {ticket["key"]: ticket for ticket in tickets}
+    phases: dict[str, list[dict]] = defaultdict(list)
+    for ticket in tickets:
+        phase_labels = ticket["phase_labels"]
+        if not phase_labels:
+            gaps.append(f"{ticket['key']} has no phase label")
+        if len(phase_labels) > 1:
+            gaps.append(f"{ticket['key']} has multiple phase labels")
+        if len(phase_labels) == 1:
+            phases[phase_labels[0]].append(ticket)
+
+    if not phases.get("phase:01"):
+        gaps.append("No same-Team implementation ticket has phase:01")
+    blockers_by_key = {ticket["key"]: set(ticket["blockers"]) for ticket in tickets}
+    if cyclic_dependencies(blockers_by_key):
+        gaps.append("Implementation ticket dependency links form a cycle")
+
+    def dependency_state(ticket_key: str) -> tuple[list[str], list[str]]:
+        incomplete: set[str] = set()
+        external: set[str] = set()
+        pending = list(blockers_by_key.get(ticket_key, set()))
+        visited: set[str] = set()
+        while pending:
+            blocker = pending.pop()
+            if blocker in visited:
+                continue
+            visited.add(blocker)
+            if blocker not in by_key:
+                external.add(blocker)
+                continue
+            dependency = by_key[blocker]
+            if dependency["status"].lower() not in COMPLETE_STATUSES:
+                incomplete.add(blocker)
+            pending.extend(blockers_by_key.get(blocker, set()))
+        return sorted(incomplete), sorted(external)
+
+    def prerequisite_history(ticket_key: str) -> list[dict]:
+        details: dict[str, dict] = {}
+        pending = list(blockers_by_key.get(ticket_key, set()))
+        while pending:
+            blocker = pending.pop()
+            if blocker in details or blocker not in by_key:
+                continue
+            prerequisite = by_key[blocker]
+            details[blocker] = {
+                "key": blocker,
+                "status": prerequisite["status"],
+                "status_updated": prerequisite["status_updated"],
+            }
+            pending.extend(blockers_by_key.get(blocker, set()))
+        return [details[key] for key in sorted(details)]
+
+    incomplete_phases = sorted(
+        phase for phase, phase_tickets in phases.items() if any(ticket["status"].lower() not in COMPLETE_STATUSES for ticket in phase_tickets)
+    )
+    current_phase = incomplete_phases[0] if incomplete_phases else None
+    ready: list[dict] = []
+    waiting: list[str] = []
+    blocked_tickets: list[dict] = []
+    human_ready: list[dict] = []
+    waiting_reasons: dict[str, list[str]] = {}
+    dependency_risks: list[dict] = []
+    if not gaps:
+        for ticket in tickets:
+            incomplete_ancestors, external_ancestors = dependency_state(ticket["key"])
+            is_complete = ticket["status"].lower() in COMPLETE_STATUSES
+            is_active = ticket["status"].lower() not in START_STATUSES and not is_complete
+            if (
+                (is_complete or is_active or ticket["implementation_labeled"])
+                and (incomplete_ancestors or external_ancestors)
+            ):
+                prerequisite_details = [
+                    {
+                        "key": key,
+                        "status": by_key[key]["status"],
+                        "status_updated": by_key[key]["status_updated"],
+                    }
+                    for key in incomplete_ancestors
+                ]
+                dependency_risks.append({
+                    "key": ticket["key"],
+                    "status": ticket["status"],
+                    "assignee_id": ticket["assignee_id"],
+                    "status_updated": ticket["status_updated"],
+                    "incomplete_prerequisites": incomplete_ancestors,
+                    "prerequisite_details": prerequisite_details,
+                    "external_prerequisites": external_ancestors,
+                })
+            if is_complete:
+                continue
+            if incomplete_ancestors or external_ancestors:
+                waiting.append(ticket["key"])
+                waiting_reasons[ticket["key"]] = sorted(incomplete_ancestors + external_ancestors)
+                continue
+            issue_labels = set(labels(next(item for item in children if key_of(item) == ticket["key"])))
+            if NEEDS_INFO_LABEL in issue_labels:
+                blocked_tickets.append({"key": ticket["key"], "reasons": ["waiting for human clarification"]})
+                continue
+            if HUMAN_READY_LABEL in issue_labels:
+                if ticket["status"].lower() in START_STATUSES:
+                    if not ticket["assignee"]:
+                        blocked_tickets.append({"key": ticket["key"], "reasons": ["human-ready ticket has no owner"]})
+                        continue
+                    human_ready.append({
+                        "key": ticket["key"],
+                        "assignee": ticket["assignee"],
+                        "assignee_id": ticket["assignee_id"],
+                        "status": ticket["status"],
+                        "status_updated": ticket["status_updated"],
+                        "dependencies": ticket["blockers"],
+                        "prerequisite_history": prerequisite_history(ticket["key"]),
+                    })
+                continue
+            if AGENT_READY_LABEL not in issue_labels or ticket["implementation_labeled"]:
+                continue
+            child_repos = {label[5:] for label in ticket["repo_labels"]}
+            blockers: list[str] = []
+            if child_repos and (child_repos - allowed_repos or child_repos - repo_names):
+                blockers.append("repo label is outside the control ticket's allowlist")
+            if ticket["status"].lower() not in START_STATUSES:
+                blockers.append(f"status {ticket['status']} is not not-started")
+            if ticket["assignee"]:
+                blockers.append("ticket is not unassigned")
+            if blockers:
+                blocked_tickets.append({"key": ticket["key"], "reasons": blockers})
+                continue
+            ready.append({"key": ticket["key"], "repo_candidates": sorted(child_repos or allowed_repos)})
+
+    return {
+        "state": state_labels[0] if len(state_labels) == 1 else None,
+        "allowed_repos": sorted(allowed_repos),
+        "current_phase": current_phase,
+        "gaps": gaps,
+        "ready": ready if not gaps else [],
+        "human_ready": human_ready if not gaps else [],
+        "waiting": waiting,
+        "waiting_reasons": waiting_reasons,
+        "dependency_risks": dependency_risks,
+        "blocked_tickets": blocked_tickets,
+        "tickets": tickets,
+    }

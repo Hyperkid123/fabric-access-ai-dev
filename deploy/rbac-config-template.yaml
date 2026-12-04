@@ -19,36 +19,12 @@ parameters:
   value: ""
 - name: BOT_PLANNER_DOCS_GLOB
   value: "*.md"
-- name: BOT_TEAM_FIELD_ID
+- name: BOT_PLANNER_DOCS_ALLOWED_REPOSITORIES
   value: ""
-- name: BOT_TEAM_ID
-  value: ""
-- name: BOT_JIRA_PROJECT_INSIGHTS_RBAC
-  value: ""
-- name: BOT_JIRA_TEAM_ID_INSIGHTS_RBAC
-  value: ""
-- name: BOT_JIRA_TEAM_NAME_INSIGHTS_RBAC
-  value: ""
-- name: BOT_JIRA_LABELS_INSIGHTS_RBAC
-  value: "[]"
-- name: BOT_JIRA_PROJECT_INVENTORY_API
-  value: ""
-- name: BOT_JIRA_TEAM_ID_INVENTORY_API
-  value: ""
-- name: BOT_JIRA_TEAM_NAME_INVENTORY_API
-  value: ""
-- name: BOT_JIRA_LABELS_INVENTORY_API
-  value: "[]"
-- name: BOT_JIRA_PROJECT_INSIGHTS_CHROME
-  value: ""
-- name: BOT_JIRA_TEAM_ID_INSIGHTS_CHROME
-  value: ""
-- name: BOT_JIRA_TEAM_NAME_INSIGHTS_CHROME
+- name: AGENTS_CONFIG_PATH
   value: ""
 - name: BOT_JIRA_COMPONENT_ID_INSIGHTS_CHROME
   value: ""
-- name: BOT_JIRA_LABELS_INSIGHTS_CHROME
-  value: "[]"
 - name: BOT_REPLICAS
   value: "0"
 - name: BOT_BOARD_NAME
@@ -341,38 +317,20 @@ objects:
             value: ${BOT_JIRA_PROJECT}
           - name: BOT_PLANNER_DOCS_BASE_URL
             value: ${BOT_PLANNER_DOCS_BASE_URL}
+          - name: FABRIC_PLANNER_DOCS_BASE_URL
+            valueFrom:
+              secretKeyRef:
+                name: ai-dev-bot-config
+                key: BOT_PLANNER_DOCS_BASE_URL
+                optional: true
           - name: BOT_PLANNER_DOCS_GLOB
             value: ${BOT_PLANNER_DOCS_GLOB}
-          - name: BOT_TEAM_FIELD_ID
-            value: ${BOT_TEAM_FIELD_ID}
-          - name: BOT_TEAM_ID
-            value: ${BOT_TEAM_ID}
-          - name: BOT_JIRA_PROJECT_INSIGHTS_RBAC
-            value: ${BOT_JIRA_PROJECT_INSIGHTS_RBAC}
-          - name: BOT_JIRA_TEAM_ID_INSIGHTS_RBAC
-            value: ${BOT_JIRA_TEAM_ID_INSIGHTS_RBAC}
-          - name: BOT_JIRA_TEAM_NAME_INSIGHTS_RBAC
-            value: ${BOT_JIRA_TEAM_NAME_INSIGHTS_RBAC}
-          - name: BOT_JIRA_LABELS_INSIGHTS_RBAC
-            value: ${BOT_JIRA_LABELS_INSIGHTS_RBAC}
-          - name: BOT_JIRA_PROJECT_INVENTORY_API
-            value: ${BOT_JIRA_PROJECT_INVENTORY_API}
-          - name: BOT_JIRA_TEAM_ID_INVENTORY_API
-            value: ${BOT_JIRA_TEAM_ID_INVENTORY_API}
-          - name: BOT_JIRA_TEAM_NAME_INVENTORY_API
-            value: ${BOT_JIRA_TEAM_NAME_INVENTORY_API}
-          - name: BOT_JIRA_LABELS_INVENTORY_API
-            value: ${BOT_JIRA_LABELS_INVENTORY_API}
-          - name: BOT_JIRA_PROJECT_INSIGHTS_CHROME
-            value: ${BOT_JIRA_PROJECT_INSIGHTS_CHROME}
-          - name: BOT_JIRA_TEAM_ID_INSIGHTS_CHROME
-            value: ${BOT_JIRA_TEAM_ID_INSIGHTS_CHROME}
-          - name: BOT_JIRA_TEAM_NAME_INSIGHTS_CHROME
-            value: ${BOT_JIRA_TEAM_NAME_INSIGHTS_CHROME}
+          - name: BOT_PLANNER_DOCS_ALLOWED_REPOSITORIES
+            value: ${BOT_PLANNER_DOCS_ALLOWED_REPOSITORIES}
+          - name: AGENTS_CONFIG_PATH
+            value: ${AGENTS_CONFIG_PATH}
           - name: BOT_JIRA_COMPONENT_ID_INSIGHTS_CHROME
             value: ${BOT_JIRA_COMPONENT_ID_INSIGHTS_CHROME}
-          - name: BOT_JIRA_LABELS_INSIGHTS_CHROME
-            value: ${BOT_JIRA_LABELS_INSIGHTS_CHROME}
           - name: BOT_MEMORY_URL
             value: http://devbot-memory-server:8080/mcp
           - name: BOT_MEMORY_HEALTH_URL

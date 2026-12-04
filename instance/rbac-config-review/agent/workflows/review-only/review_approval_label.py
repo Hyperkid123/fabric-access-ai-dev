@@ -121,11 +121,11 @@ def synchronize(repo: str, pr: int, head: str, base: str, mode: str,
 
     ledger = json.loads(ledger_path.read_text())
     if not isinstance(ledger, list) or any(
-        not isinstance(entry, dict) or entry.get("status") not in {"open", "addressed"}
+        not isinstance(entry, dict) or entry.get("status") not in {"open", "addressed", "rejected"}
         for entry in ledger
     ):
-        raise ValueError("Verified ledger must contain only open or addressed findings")
-    approved = all(entry["status"] == "addressed" for entry in ledger)
+        raise ValueError("Verified ledger must contain only open, addressed, or rejected findings")
+    approved = all(entry["status"] != "open" for entry in ledger)
     if not approved:
         removed = _remove_label(repo, pr)
         _check_revision(repo, pr, head, base)
@@ -145,7 +145,7 @@ def synchronize(repo: str, pr: int, head: str, base: str, mode: str,
     return {
         "label": APPROVAL_LABEL["name"],
         "action": "added",
-        "verified_findings": len(ledger),
+        "verified_findings": sum(entry["status"] == "addressed" for entry in ledger),
         "head_sha": head,
         "base_sha": base,
     }

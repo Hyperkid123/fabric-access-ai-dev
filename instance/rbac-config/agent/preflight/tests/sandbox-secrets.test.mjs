@@ -17,52 +17,27 @@ const EXPECTED_SANDBOX = {
   "rbac-config-konflux": {},
   "rbac-config-pr-label": {
     SLACK_WEBHOOK_URL: reference("slack-webhook-url"),
-    FABRIC_JIRA_PROJECT: reference("bot-jira-project"),
+    FABRIC_JIRA_PROJECT: "RHCLOUD",
   },
   "rbac-config-review": {
-    FABRIC_TEAM_FIELD_ID: reference("bot-team-field-id"),
-    FABRIC_JIRA_PROJECT_INSIGHTS_RBAC: reference("bot-jira-project-insights-rbac"),
-    FABRIC_JIRA_TEAM_ID_INSIGHTS_RBAC: reference("bot-jira-team-id-insights-rbac"),
-    FABRIC_JIRA_TEAM_NAME_INSIGHTS_RBAC: reference("bot-jira-team-name-insights-rbac"),
-    FABRIC_JIRA_LABELS_INSIGHTS_RBAC: reference("bot-jira-labels-insights-rbac"),
-    FABRIC_JIRA_PROJECT_INVENTORY_API: reference("bot-jira-project-inventory-api"),
-    FABRIC_JIRA_TEAM_ID_INVENTORY_API: reference("bot-jira-team-id-inventory-api"),
-    FABRIC_JIRA_TEAM_NAME_INVENTORY_API: reference("bot-jira-team-name-inventory-api"),
-    FABRIC_JIRA_LABELS_INVENTORY_API: reference("bot-jira-labels-inventory-api"),
-    FABRIC_JIRA_PROJECT_INSIGHTS_CHROME: reference("bot-jira-project-insights-chrome"),
-    FABRIC_JIRA_TEAM_ID_INSIGHTS_CHROME: reference("bot-jira-team-id-insights-chrome"),
-    FABRIC_JIRA_TEAM_NAME_INSIGHTS_CHROME: reference("bot-jira-team-name-insights-chrome"),
+    AGENTS_CONFIG_PATH: reference("AGENTS_CONFIG_PATH"),
     FABRIC_JIRA_COMPONENT_ID_INSIGHTS_CHROME: reference("bot-jira-component-id-insights-chrome"),
-    FABRIC_JIRA_LABELS_INSIGHTS_CHROME: reference("bot-jira-labels-insights-chrome"),
   },
   "rbac-project-coordinator": {
-    FABRIC_JIRA_PROJECT: reference("bot-jira-project"),
-    FABRIC_TEAM_FIELD_ID: reference("bot-team-field-id"),
+    AGENTS_CONFIG_PATH: reference("AGENTS_CONFIG_PATH"),
+    FABRIC_PLANNER_DOCS_BASE_URL: reference("BOT_PLANNER_DOCS_BASE_URL"),
   },
 };
 
-// The 16 keys mapped by app-interface draft MR !220723: the profiles must
-// reference exactly this union — nothing invented, nothing forgotten.
+// The catalog, review component and Slack keys supplied by App Interface.
 const EXPECTED_KEYS = [
+  "AGENTS_CONFIG_PATH",
+  "BOT_PLANNER_DOCS_BASE_URL",
   "bot-jira-component-id-insights-chrome",
-  "bot-jira-labels-insights-chrome",
-  "bot-jira-labels-insights-rbac",
-  "bot-jira-labels-inventory-api",
-  "bot-jira-project",
-  "bot-jira-project-insights-chrome",
-  "bot-jira-project-insights-rbac",
-  "bot-jira-project-inventory-api",
-  "bot-jira-team-id-insights-chrome",
-  "bot-jira-team-id-insights-rbac",
-  "bot-jira-team-id-inventory-api",
-  "bot-jira-team-name-insights-chrome",
-  "bot-jira-team-name-insights-rbac",
-  "bot-jira-team-name-inventory-api",
-  "bot-team-field-id",
   "slack-webhook-url",
 ].sort();
 
-test("every profile declares its exact sandbox.env map over the 16 mapped keys", async () => {
+test("every profile declares its exact sandbox.env map over the remaining keys", async () => {
   const profiles = await discoverAgentProfiles(fileURLToPath(new URL("../../../../../", import.meta.url)));
   assert.equal(profiles.length, 5);
   const byName = new Map(profiles.map((profile) => [profile.name, profile]));
@@ -81,7 +56,7 @@ test("every profile declares its exact sandbox.env map over the 16 mapped keys",
   assert.deepEqual([...referenced].sort(), EXPECTED_KEYS, "referenced keys must be exactly the mapped key union");
 });
 
-test("every reference renders from synthetic data and one missing Jira key fails the whole render", async () => {
+test("every reference renders from synthetic data and a missing component key fails the review render", async () => {
   const profiles = await discoverAgentProfiles(fileURLToPath(new URL("../../../../../", import.meta.url)));
   const synthetic = new Map(EXPECTED_KEYS.map((key) => [key, Buffer.from(`synthetic:${key}`)]));
   const reader = async (name) => {
@@ -93,16 +68,37 @@ test("every reference renders from synthetic data and one missing Jira key fails
     const rendered = await renderSandboxEnvironment(profile.sandboxEnv, reader);
     assert.equal(Object.keys(rendered).length, Object.keys(profile.sandboxEnv).length);
     for (const [name, value] of Object.entries(rendered)) {
-      assert.ok(value.startsWith("synthetic:"), `${profile.name}:${name} rendered unexpectedly`);
+      const configured = profile.sandboxEnv[name];
+      if (scanSecretReferences(configured).length) {
+        assert.ok(value.startsWith("synthetic:"), `${profile.name}:${name} rendered unexpectedly`);
+      } else {
+        assert.equal(value, configured, `${profile.name}:${name} did not preserve its literal`);
+      }
     }
   }
-  // One missing Jira key (the RBAC team name) rejects the entire review
-  // render before any sandbox is created.
+  // Review Jira project, Team and labels come from the catalog; only the
+  // Chrome component ID remains a review sandbox delivery.
   const review = profiles.find((profile) => profile.name === "rbac-config-review");
-  const withoutRbacName = new Map(synthetic);
-  withoutRbacName.delete("bot-jira-team-name-insights-rbac");
+  const withoutComponent = new Map(synthetic);
+  withoutComponent.delete("bot-jira-component-id-insights-chrome");
   await assert.rejects(
-    renderSandboxEnvironment(review.sandboxEnv, async () => withoutRbacName),
+    renderSandboxEnvironment(review.sandboxEnv, async () => withoutComponent),
+    (error) => error.failure === "missing-key" && error.category === "configuration",
+  );
+  const withoutCatalog = new Map(synthetic);
+  withoutCatalog.delete("AGENTS_CONFIG_PATH");
+  for (const name of ["rbac-config-review", "rbac-project-coordinator"]) {
+    const profile = profiles.find((item) => item.name === name);
+    await assert.rejects(
+      renderSandboxEnvironment(profile.sandboxEnv, async () => withoutCatalog),
+      (error) => error.failure === "missing-key" && error.category === "configuration",
+    );
+  }
+  const withoutPlannerDocs = new Map(synthetic);
+  withoutPlannerDocs.delete("BOT_PLANNER_DOCS_BASE_URL");
+  const coordinator = profiles.find((item) => item.name === "rbac-project-coordinator");
+  await assert.rejects(
+    renderSandboxEnvironment(coordinator.sandboxEnv, async () => withoutPlannerDocs),
     (error) => error.failure === "missing-key" && error.category === "configuration",
   );
 });

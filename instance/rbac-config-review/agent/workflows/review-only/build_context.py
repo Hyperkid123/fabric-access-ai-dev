@@ -13,7 +13,7 @@ from collections import Counter
 from pathlib import Path
 from urllib.parse import quote
 
-from impact_analysis import make_impact_report
+from impact_analysis import make_impact_report, parse_file_inventory
 from review_config import github_markdown_url, github_repo_url, load_config
 from review_comment_footer import LEARNING_REQUEST, status_url
 from review_ledger import LedgerPayloadMissing, decode_body, risk_assessment_from_body
@@ -148,7 +148,8 @@ def update_related_repo(url: str, destination: Path) -> str:
     return run(["git", "-C", str(destination), "rev-parse", "HEAD"]).strip()
 
 
-def update_pr_checkout(repo: str, pr_number: int, expected_head: str, destination: Path) -> str:
+def update_pr_checkout(repo: str, pr_number: int, expected_head: str, expected_base: str,
+                       destination: Path) -> str:
     """Fetch the upstream PR ref into a read-only local checkout."""
     if not (destination / ".git").exists():
         destination.parent.mkdir(parents=True, exist_ok=True)
@@ -161,7 +162,23 @@ def update_pr_checkout(repo: str, pr_number: int, expected_head: str, destinatio
     actual = run(["git", "-C", str(destination), "rev-parse", "HEAD"]).strip()
     if actual != expected_head:
         raise ContextError("Fetched PR head does not match preflight SHA")
+    run(["git", "-C", str(destination), "fetch", "--depth", "1", "origin", expected_base], timeout=120)
     return actual
+
+
+def pr_file_inventory(checkout: Path, base_sha: str, head_sha: str) -> list[dict]:
+    raw = run([
+        "git", "-C", str(checkout), "diff", "--raw", "-z", "--find-renames",
+        "--find-copies", "--no-abbrev", base_sha, head_sha,
+    ])
+    numstat = run([
+        "git", "-C", str(checkout), "diff", "--numstat", "-z", "--find-renames",
+        "--find-copies", base_sha, head_sha,
+    ])
+    try:
+        return parse_file_inventory(raw, numstat)
+    except ValueError as error:
+        raise ContextError(f"Could not parse PR file inventory: {error}") from error
 
 
 def find_matches(directory: Path, terms: list[str]) -> list[str]:
@@ -176,7 +193,7 @@ def find_matches(directory: Path, terms: list[str]) -> list[str]:
     return result.stdout.splitlines()[:60]
 
 
-def fetch_doc(url: str) -> tuple[str, str]:
+def fetch_doc_source(url: str) -> tuple[str, str, dict]:
     """Return Markdown text and a URL pinned to the resolved Git commit."""
     repo, ref, path = github_markdown_url(url)
     commit = gh_json(f"repos/{repo}/commits/{quote(ref, safe='')}").get("sha")
@@ -187,6 +204,12 @@ def fetch_doc(url: str) -> tuple[str, str]:
         raise ContextError(f"Markdown file unavailable or too large: {url}")
     content = base64.b64decode(data["content"], validate=False).decode("utf-8")
     permalink = f"https://github.com/{repo}/blob/{commit}/{quote(path, safe='/')}"
+    return content, permalink, {"repo": repo, "sha": commit, "file": path}
+
+
+def fetch_doc(url: str) -> tuple[str, str]:
+    """Backward-compatible Markdown fetcher for callers that need only its permalink."""
+    content, permalink, _ = fetch_doc_source(url)
     return content, permalink
 
 
@@ -221,7 +244,8 @@ def build(repo_key: str, pr_number: int, expected_head: str, expected_base: str,
     patch_path = snapshot / "pr.diff"
     patch_path.write_text(patch)
     target_path = output_root / "targets" / f"{target.replace('/', '__')}--{pr_number}"
-    update_pr_checkout(target, pr_number, expected_head, target_path)
+    update_pr_checkout(target, pr_number, expected_head, expected_base, target_path)
+    file_inventory = pr_file_inventory(target_path, expected_base, expected_head)
     context = config["repositories"].get(repo_key, {})
     related_results: list[dict] = []
     for related in context.get("related", []):
@@ -243,10 +267,11 @@ def build(repo_key: str, pr_number: int, expected_head: str, expected_base: str,
     for doc in context.get("docs", []):
         result = {"id": doc["id"], "configured_url": doc["url"]}
         try:
-            content, permalink = fetch_doc(doc["url"])
+            content, permalink, source = fetch_doc_source(doc["url"])
             path = snapshot / f"{doc['id']}.txt"
             path.write_text(content)
-            result.update({"path": str(path), "url": permalink, "bytes": len(content.encode())})
+            result.update({"path": str(path), "url": permalink, **source,
+                           "bytes": len(content.encode())})
         except (ContextError, subprocess.TimeoutExpired, OSError, UnicodeError, ValueError) as exc:
             result["error"] = str(exc)
         doc_results.append(result)
@@ -262,6 +287,7 @@ def build(repo_key: str, pr_number: int, expected_head: str, expected_base: str,
             "base_sha": pr.get("baseRefOid", ""),
             "checkout_path": str(target_path),
             "diff_path": str(patch_path),
+            "file_inventory": file_inventory,
             "search_terms": terms,
         },
         "related": related_results,
@@ -272,7 +298,7 @@ def build(repo_key: str, pr_number: int, expected_head: str, expected_base: str,
     if status_review_id is not None:
         manifest["review_context"] = build_review_context(target, pr_number, status_review_id)
     impact_path = snapshot / "impact.json"
-    impact_path.write_text(json.dumps(make_impact_report(manifest, patch), indent=2))
+    impact_path.write_text(json.dumps(make_impact_report(manifest, patch, file_inventory), indent=2))
     manifest["impact_path"] = str(impact_path)
     if verification_only:
         manifest["review_plan"] = {"passes": []}
