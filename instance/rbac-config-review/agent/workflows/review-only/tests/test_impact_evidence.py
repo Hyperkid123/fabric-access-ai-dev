@@ -83,7 +83,7 @@ def test_evidence_gate_accepts_pinned_related_code_and_confirmed_verdict(tmp_pat
     }]})
     body = evidence.render_review(manifest, accepted)
     assert body.startswith("## Review 1\n")
-    assert "Findings (1 total; 0 accepted, 0 rejected, 0 addressed, 1 follow-up)" in body
+    assert "Findings (1 total; 0 accepted, 0 rejected, 0 addressed, 1 follow-up, 0 informational, 0 superseded)" in body
     inline = evidence.render_inline_comments(accepted)[0]["body"]
     assert "org/hbi/blob/" + "c" * 40 + "/client.py#L1" in inline
     assert "dev-review-bot:fabric-access-review:" + "a" * 40 + ":" + "b" * 40 in body

@@ -95,7 +95,7 @@ def test_first_cycle_ledger_has_no_carried_entries(tmp_path):
     body = evidence.render_ledger(manifest, ledger, accepted, update_count=1)
     assert body.startswith("## Review 2\n")
     assert "not recorded in prior review" in body
-    assert "| <code>F1</code> | Follow-up | **blocking** · not recorded in prior review — [Thread](review-comment:F1) |" in body.replace("&#8288;", "")
+    assert "| <code>F1</code> | Follow-up | Review bot | **blocking** · not recorded in prior review — [Thread](review-comment:F1) |" in body.replace("&#8288;", "")
     assert "Old permission disappears" not in body
     assert "fabric-access-review:" + "a" * 40 + ":" + "b" * 40 in body
 
@@ -127,11 +127,11 @@ def test_same_head_rereview_increments_heading_and_retains_finding(tmp_path, mon
         return str(path)
 
     manifest_file = write("manifest.json", manifest)
-    findings_file = write("findings.json", {"findings": [finding()]})
+    findings_file = write("findings.json", {"findings": [finding()], "participant_feedback": []})
     verdicts_file = write("verdicts.json", {"verdicts": [{
         "finding_id": "F1", "status": "confirmed", "refutation_check": "Checked for fallback",
         "reason": "No fallback exists",
-    }]})
+    }], "feedback_verdicts": []})
     first_body, first_ledger = tmp_path / "first-publication.json", tmp_path / "first-ledger.json"
     common = ["review_evidence.py", "--manifest", manifest_file, "--findings", findings_file,
               "--verdicts", verdicts_file]
@@ -140,8 +140,8 @@ def test_same_head_rereview_increments_heading_and_retains_finding(tmp_path, mon
     assert json.loads(capsys.readouterr().out)["update_count"] == 0
     assert json.loads(first_body.read_text())["body"].startswith("## Review 1\n")
 
-    findings_file = write("new-findings.json", {"findings": []})
-    verdicts_file = write("new-verdicts.json", {"verdicts": []})
+    findings_file = write("new-findings.json", {"findings": [], "participant_feedback": []})
+    verdicts_file = write("new-verdicts.json", {"verdicts": [], "feedback_verdicts": []})
     verifications = write("verifications.json", {"verifications": [{
         "finding_id": "F1", "status": "still_open", "explanation": "The alias is still missing",
     }]})
@@ -156,7 +156,7 @@ def test_same_head_rereview_increments_heading_and_retains_finding(tmp_path, mon
     assert json.loads(capsys.readouterr().out)["update_count"] == 1
     second_text = json.loads(second_body.read_text())["body"]
     assert second_text.startswith("## Review 2\n")
-    assert "| <code>F1</code> | Follow-up | **blocking** · not recorded in prior review — [Thread](review-comment:F1) |" in second_text.replace("&#8288;", "")
+    assert "| <code>F1</code> | Follow-up | Review bot | **blocking** · not recorded in prior review — [Thread](review-comment:F1) |" in second_text.replace("&#8288;", "")
     assert json.loads(second_ledger.read_text())[0]["id"] == "F1"
 
 
@@ -182,11 +182,12 @@ def test_custom_format_uses_confirmed_findings_and_preserves_skill_layout(tmp_pa
 
     manifest_file = write("manifest.json", manifest)
     findings_file = write("findings.json", {"findings": [{**finding("F1"), "source_dimensions": ["goose-kiss-review"]},
-                                                        {**finding("F2"), "source_dimensions": ["goose-kiss-review"]}]})
+                                                        {**finding("F2"), "source_dimensions": ["goose-kiss-review"]}],
+                                      "participant_feedback": []})
     verdicts_file = write("verdicts.json", {"verdicts": [
         {"finding_id": "F1", "status": "confirmed", "refutation_check": "Checked fallback", "reason": "Missing"},
         {"finding_id": "F2", "status": "refuted", "refutation_check": "Checked caller", "reason": "Safe"},
-    ]})
+    ], "feedback_verdicts": []})
     body, ledger, inline, prepared = (tmp_path / name for name in ("publication.json", "ledger.json",
                                                                     "inline.json", "prepared.json"))
     results = write("skill-results.json", {"results": [{"dimension": "goose-kiss-review", "verdict": "pass",
@@ -238,7 +239,7 @@ def test_custom_format_uses_confirmed_findings_and_preserves_skill_layout(tmp_pa
     capsys.readouterr()
     rendered = json.loads(body.read_text())["body"]
     assert rendered.startswith("## Review 1")
-    assert "| <code>F1</code> | Follow-up | **blocking** · goose-kiss-review — [Thread](review-comment:F1) |" in rendered.replace("&#8288;", "")
+    assert "| <code>F1</code> | Follow-up | Review bot | **blocking** · goose-kiss-review — [Thread](review-comment:F1) |" in rendered.replace("&#8288;", "")
     assert "**Location:**" not in rendered
     posted = json.loads(inline.read_text())
     assert len(posted) == 1
@@ -265,7 +266,7 @@ def test_custom_rereview_keeps_ledger_ids_and_skill_heading(tmp_path):
     custom = {"inline_comments": []}
     body, comments = evidence.render_custom(manifest, ledger, [], 1, custom)
     assert body.startswith("## Review 2")
-    assert "| <code>F1</code> | Follow-up | **blocking** · not recorded in prior review — [Thread](review-comment:F1) |" in body.replace("&#8288;", "")
+    assert "| <code>F1</code> | Follow-up | Review bot | **blocking** · not recorded in prior review — [Thread](review-comment:F1) |" in body.replace("&#8288;", "")
     assert comments == []
 
 
@@ -304,7 +305,7 @@ def test_custom_summary_remains_compact_for_carried_findings(tmp_path):
     custom = {"inline_comments": []}
     body, comments = evidence.render_custom(manifest, ledger, [], 0, custom)
     assert body.startswith("## Review 1")
-    assert "| <code>F1</code> | Follow-up | **blocking** · correctness — [Thread](review-comment:F1) |" in body.replace("&#8288;", "")
+    assert "| <code>F1</code> | Follow-up | Review bot | **blocking** · correctness — [Thread](review-comment:F1) |" in body.replace("&#8288;", "")
     assert comments == []
 
 
@@ -329,7 +330,7 @@ def test_addressed_verification_with_confirmed_verdict_closes_entry(tmp_path):
 
     body = evidence.render_ledger(manifest, updated, [], update_count=2)
     assert body.startswith("## Review 3\n")
-    assert "| <code>F1</code> | Addressed | **blocking** · not recorded in prior review — [Thread](review-comment:F1) |" in body.replace("&#8288;", "")
+    assert "| <code>F1</code> | Addressed | Review bot | **blocking** · not recorded in prior review — [Thread](review-comment:F1) |" in body.replace("&#8288;", "")
     assert "Alias added" not in body
 
 
@@ -364,7 +365,7 @@ def test_refuted_addressed_claim_stays_open(tmp_path):
     assert "not confirmed" in updated[0]["status_note"]
 
     body = evidence.render_ledger(manifest, updated, [], update_count=2)
-    assert "| <code>F1</code> | Follow-up | **blocking** · not recorded in prior review — [Thread](review-comment:F1) |" in body.replace("&#8288;", "")
+    assert "| <code>F1</code> | Follow-up | Review bot | **blocking** · not recorded in prior review — [Thread](review-comment:F1) |" in body.replace("&#8288;", "")
 
 
 def test_still_open_verification_needs_no_verdict(tmp_path):

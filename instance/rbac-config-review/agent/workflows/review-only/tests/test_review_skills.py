@@ -145,6 +145,10 @@ def test_context_builder_generates_a_fresh_skill_for_each_review_run(tmp_path, m
     monkeypatch.setattr(context, "update_pr_checkout", lambda *_args: "b" * 40)
 
     def run(args, **_kwargs):
+        if args[:3] == ["gh", "api", "user"]:
+            return json.dumps({"login": "platex-rehor-bot"})
+        if len(args) > 4 and args[:2] == ["gh", "api"] and args[-2:] == ["--paginate", "--slurp"]:
+            return json.dumps([[]])
         if args[:3] == ["gh", "pr", "view"]:
             return json.dumps({"headRefOid": "b" * 40, "baseRefOid": "c" * 40,
                                "title": "RHCLOUD-42 fix", "body": "Adds permission checks"})
