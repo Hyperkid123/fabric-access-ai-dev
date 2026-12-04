@@ -14,7 +14,7 @@ from urllib.parse import quote
 APPROVAL_LABEL = {
     "name": "dev-bot-review-approved",
     "color": "0e8a16",
-    "description": "Review bot verified no outstanding findings for the current revision.",
+    "description": "Review bot verified no outstanding findings or accepted participant comments for this revision.",
 }
 SHA = re.compile(r"^[0-9a-f]{40}$")
 
@@ -121,10 +121,11 @@ def synchronize(repo: str, pr: int, head: str, base: str, mode: str,
 
     ledger = json.loads(ledger_path.read_text())
     if not isinstance(ledger, list) or any(
-        not isinstance(entry, dict) or entry.get("status") not in {"open", "addressed", "rejected"}
+        not isinstance(entry, dict)
+        or entry.get("status") not in {"open", "addressed", "rejected", "informational", "superseded"}
         for entry in ledger
     ):
-        raise ValueError("Verified ledger must contain only open, addressed, or rejected findings")
+        raise ValueError("Verified ledger contains an unsupported finding or participant-comment status")
     approved = all(entry["status"] != "open" for entry in ledger)
     if not approved:
         removed = _remove_label(repo, pr)

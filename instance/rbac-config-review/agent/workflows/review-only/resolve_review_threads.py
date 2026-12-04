@@ -12,7 +12,7 @@ from pathlib import Path
 
 
 SHA_RE = re.compile(r"[0-9a-f]{40}")
-FINDING_ID_RE = re.compile(r"F[1-9]\d*")
+FINDING_ID_RE = re.compile(r"(?:F|C)[1-9]\d*")
 THREADS_QUERY = """
 query($owner: String!, $name: String!, $number: Int!, $after: String) {
   repository(owner: $owner, name: $name) {
@@ -97,10 +97,10 @@ def addressed_ids(ledger_path: Path) -> list[str]:
     for item in ledger:
         ident, status = item.get("id"), item.get("status")
         if not isinstance(ident, str) or not FINDING_ID_RE.fullmatch(ident):
-            raise ValueError("Ledger contains an invalid finding ID")
-        if status not in {"open", "addressed"}:
+            raise ValueError("Ledger contains an invalid finding or comment ID")
+        if status not in {"open", "addressed", "rejected", "informational", "superseded"}:
             raise ValueError(f"Ledger contains an invalid status for {ident}")
-        if status == "addressed":
+        if ident.startswith("F") and status == "addressed":
             result.append(ident)
     return result
 

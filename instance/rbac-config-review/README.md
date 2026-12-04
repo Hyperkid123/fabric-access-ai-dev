@@ -36,8 +36,9 @@ after they open. This is distinct from the deployment variable `BOT_LABEL`,
 which labels the bot runner and is not used to select PRs.
 
 The bot also manages `dev-bot-review-approved` as a workflow signal. It adds
-the label after a full review or verification when the verified ledger is empty
-or every finding is addressed, and removes it when open findings remain. A new
+the label after a full review or verification when no ledger item remains open,
+and removes it when an accepted finding or participant suggestion still needs
+action. A new
 full review clears a prior approval label before model work. This is not a
 GitHub review vote; repository branch rules still enforce human approval.
 
@@ -152,11 +153,17 @@ precise, and easy to scan. Use short sentences and standard terminology. This
 applies to status comments, inline findings, context questions, and answer
 follow-ups. The status comment has a short description of what the PR changes,
 human-readable affected-area bullets, a bullet-point Change risk section, and
-a Findings heading with counts and a compact table. The table lists accepted
-and rejected reviewer outcomes, verified addressed findings, and cross-repo
-follow-ups. The Status column uses `Accepted`, `Rejected`, `Addressed`, or
-`Follow-up`. Rejected candidates stay in the ledger and table so IDs are not
-reused, but do not get inline threads. It ends with contextual-answer,
+a Findings heading with counts and a compact table. The table lists code-review
+findings and every non-empty participant comment from the PR conversation,
+inline review threads, and submitted review bodies (excluding this bot's own
+output and operational commands). Its `Source` column names
+the review bot, human commenter, or other reviewer such as CodeRabbit or
+Platex. New and edited comments receive stable `C#` IDs and dispositions;
+accepted suggestions remain open until `/review-bot verify` confirms they are
+addressed. The Status column uses `Accepted`, `Rejected`, `Addressed`,
+`Follow-up`, `Informational`, or `Superseded` for an edited comment version.
+Rejected, informational, and superseded entries stay in the ledger and table
+so IDs are not reused, but do not get inline threads. It ends with contextual-answer,
 learning-extraction, re-review, and verification commands.
 Detailed scenarios, evidence, and fixes belong in the inline comments.
 
@@ -474,7 +481,8 @@ tokens to that agent's prompt.
    authorized: a new `dev-bot-review` label event authorizes the first full
    pass; a changed PR revision or `/review-bot re-review` needs verified
    organization-member approval for a full review. `/review-bot verify` is a
-   separate member-authorized path that checks prior findings only. Preflight supplies the repository, PR number,
+   separate member-authorized path that checks prior open findings and accepted
+   participant comments. Preflight supplies the repository, PR number,
    head and base SHAs, review kind, and comment IDs. `build_context.py` checks
    out that exact revision and creates `manifest.json` and `impact.json`. The
    manifest contains PR metadata, diff and checkout paths, pinned
@@ -568,21 +576,25 @@ Context preparation pins the PR and fetched references. Impact analysis finds
 candidate usages of changed identifiers in declared related repositories; a
 candidate is context for reviewers, not a finding by itself. Selected
 dimensions review the changed code, then `review-verifier` tries to refute each
-proposed finding. The evidence gate only publishes findings anchored to the PR
-diff and supported by pinned references. Finding IDs (`F1`, `F2`, …) are kept
-stable across the summary, inline comments, and later review updates.
+proposed finding and independently checks every new or edited participant-comment
+disposition. The evidence
+gate publishes code findings anchored to the PR diff and source-linked
+participant-comment rows with stable `C#` IDs. Finding IDs (`F1`, `F2`, …) and
+comment IDs (`C1`, `C2`, …) remain stable across later review updates.
 
 The user-facing output is GitHub comments: one review summary and anchored
-inline threads for confirmed findings. The summary has a short description of
+inline threads for confirmed findings, plus a row for each participant review
+comment other than this bot's own operational comments. The summary has a short description of
 the PR, grouped affected-area bullets with nested subareas, a bullet-point
 Change risk section, a compact findings table with inline-thread links, and
 prompts for contextual answers, re-review, or verification. The affected-area
 list describes the work by subsystem and does not show changed-file counts. The
 table uses short, single-
-word headers (`ID`, `Status`, `Finding`) and nonbreaking code-styled IDs and
-status values so narrow rendered columns do not split them across lines.
-The `Status` values are `Accepted`, `Rejected`, `Addressed`, and `Follow-up`;
-cross-repository follow-ups are routed to their configured Jira owner.
+word headers (`ID`, `Status`, `Source`, `Finding`) and nonbreaking code-styled
+IDs and status values so narrow rendered columns do not split them across
+lines. The `Status` values are `Accepted`, `Rejected`, `Addressed`,
+`Follow-up`, and `Informational`; cross-repository follow-ups are routed to
+their configured Jira owner. `Source` identifies the original commenter.
 A comment beginning with `/review-bot` in
 the PR conversation, an inline thread, or a submitted review body asks the agent
 to answer using a manifest pinned to the current PR revision. When available,
@@ -599,8 +611,8 @@ GitHub organization can reply `Review bot: yes <RA-ID>` or
 `dev-bot-review-waiting-for-approval` while it waits and removes it after a
 verified yes or no. A verified yes starts the pass and preserves finding IDs
 while incrementing the review number in the summary. A new top-level
-`/review-bot verify` comment checks the existing open findings only, updates
-their status in the current summary without incrementing its review number,
+`/review-bot verify` comment checks every open finding and accepted participant
+suggestion, updates their status in the current summary without incrementing its review number,
 records the UTC time and checked head as the last verification, and resolves
 only threads for findings confirmed as addressed by the verifier. After the
 status update and thread resolutions, the bot posts one reply per verification

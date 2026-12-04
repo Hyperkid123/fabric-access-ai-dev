@@ -112,6 +112,10 @@ def test_build_snapshots_related_code_and_any_number_of_docs(tmp_path, monkeypat
     })
 
     def fake_run(args, **_kwargs):
+        if args[:3] == ["gh", "api", "user"]:
+            return json.dumps({"login": "platex-rehor-bot"})
+        if len(args) > 4 and args[:2] == ["gh", "api"] and args[-2:] == ["--paginate", "--slurp"]:
+            return json.dumps([[]])
         if args[:3] == ["gh", "pr", "view"]:
             return json.dumps({"headRefOid": sha, "baseRefOid": "b" * 40, "title": "Permission fix"})
         if args[:3] == ["gh", "pr", "diff"]:
@@ -170,6 +174,10 @@ def test_build_uses_final_head_line_numbers_for_a_multi_commit_pr(tmp_path, monk
     )
 
     def fake_run(args, **_kwargs):
+        if args[:3] == ["gh", "api", "user"]:
+            return json.dumps({"login": "platex-rehor-bot"})
+        if len(args) > 4 and args[:2] == ["gh", "api"] and args[-2:] == ["--paginate", "--slurp"]:
+            return json.dumps([[]])
         if args[:3] == ["gh", "pr", "view"]:
             return json.dumps({"headRefOid": head, "baseRefOid": base})
         if args[:3] == ["gh", "pr", "diff"]:

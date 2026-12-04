@@ -52,6 +52,71 @@ def gh_items(endpoint: str) -> list[dict]:
     return [item for page in pages for item in page if isinstance(item, dict)]
 
 
+def participant_comments(repo: str, pr_number: int) -> list[dict]:
+    """Collect every non-empty PR comment/review body except this bot's own output."""
+    actor = gh_json("user").get("login")
+    if not isinstance(actor, str) or not actor.strip():
+        raise ContextError("Could not identify the authenticated GitHub reviewer")
+
+    sources = (
+        ("issue", f"repos/{repo}/issues/{pr_number}/comments?per_page=100", "created_at"),
+        ("review-comment", f"repos/{repo}/pulls/{pr_number}/comments?per_page=100", "created_at"),
+        ("review", f"repos/{repo}/pulls/{pr_number}/reviews?per_page=100", "submitted_at"),
+    )
+    comments = []
+    for source, endpoint, time_field in sources:
+        for item in gh_items(endpoint):
+            author = item.get("user") or {}
+            login = author.get("login") if isinstance(author, dict) else None
+            body = item.get("body")
+            ident = item.get("id")
+            created_at = item.get(time_field)
+            if (type(ident) is not int or ident < 1 or not isinstance(login, str)
+                    or login.casefold() == actor.casefold()
+                    or not isinstance(body, str) or not body.strip()
+                    or not isinstance(created_at, str)):
+                continue
+            # Commands are requests to the bot, not review feedback to track.
+            if re.match(r"^\s*/review-bot(?:\s|$)", body, re.IGNORECASE):
+                continue
+            # These short replies authorize workflow actions; they are not code feedback.
+            if re.match(r"^\s*Review bot:\s*(?:yes|no)\b", body, re.IGNORECASE):
+                continue
+            normalized_login = login.removesuffix("[bot]").replace("-", " ").replace("_", " ")
+            if normalized_login.casefold() == "coderabbitai":
+                source_name = "CodeRabbit"
+            elif normalized_login.casefold() == "platex":
+                source_name = "Platex"
+            elif isinstance(author, dict) and author.get("type") == "Bot":
+                source_name = " ".join(part.capitalize() for part in normalized_login.split()) or "Bot"
+            else:
+                source_name = f"Human (@{login})"
+            url = item.get("html_url")
+            if not isinstance(url, str) or not url.startswith(f"https://github.com/{repo}/pull/{pr_number}#"):
+                if source == "issue":
+                    url = f"https://github.com/{repo}/pull/{pr_number}#issuecomment-{ident}"
+                elif source == "review-comment":
+                    url = f"https://github.com/{repo}/pull/{pr_number}#discussion_r{ident}"
+                else:
+                    url = f"https://github.com/{repo}/pull/{pr_number}#pullrequestreview-{ident}"
+            entry = {
+                "comment_key": f"{source}:{ident}",
+                "source": source_name,
+                "author": login,
+                "author_type": author.get("type", "Unknown") if isinstance(author, dict) else "Unknown",
+                "url": url,
+                "body": body,
+                "created_at": created_at,
+                "updated_at": item.get("updated_at", created_at),
+            }
+            for key in ("path", "line", "original_line", "in_reply_to_id", "state"):
+                if key in item:
+                    entry[key] = item[key]
+            comments.append(entry)
+    comments.sort(key=lambda item: (item["created_at"], item["comment_key"]))
+    return comments
+
+
 def build_review_context(repo: str, pr_number: int, review_id: int | None) -> dict | None:
     """Attach the tracked review and finding threads to command-answer context."""
     if review_id is None:
@@ -216,7 +281,7 @@ def fetch_doc(url: str) -> tuple[str, str]:
 def build(repo_key: str, pr_number: int, expected_head: str, expected_base: str, output_root: Path,
           focus: list[str] | None = None, level: str | None = None,
           verification_only: bool = False, status_review_id: int | None = None,
-          learning_only: bool = False) -> dict:
+          learning_only: bool = False, include_participant_comments: bool = False) -> dict:
     if learning_only and (verification_only or focus is not None or level is not None):
         raise ContextError("Learning context only selects the learning-extraction dimension")
     config = load_config()
@@ -231,6 +296,8 @@ def build(repo_key: str, pr_number: int, expected_head: str, expected_base: str,
     ]))
     if pr.get("headRefOid") != expected_head or pr.get("baseRefOid") != expected_base:
         raise ContextError("PR head or base changed since preflight; retry on the next cycle")
+    external_comments = (participant_comments(target, pr_number)
+                         if not verification_only or include_participant_comments else [])
     # The consolidated PR diff uses current-head line numbers; --patch emits
     # individual commits whose line numbers can shift before the final head.
     patch = run(["gh", "pr", "diff", str(pr_number), "--repo", target, "--color", "never"], timeout=120)
@@ -294,6 +361,7 @@ def build(repo_key: str, pr_number: int, expected_head: str, expected_base: str,
         "docs": doc_results,
         "format": context.get("format", "standard"),
         "format_skills": context.get("skills", []) if context.get("format") == "custom" else [],
+        "participant_comments": external_comments,
     }
     if status_review_id is not None:
         manifest["review_context"] = build_review_context(target, pr_number, status_review_id)
@@ -327,6 +395,8 @@ def main() -> None:
     parser.add_argument("--level", help="Configured dimension level")
     parser.add_argument("--status-review-id", type=int,
                         help="Include the tracked status review and its finding threads")
+    parser.add_argument("--include-participant-comments", action="store_true",
+                        help="Fetch PR comments for a verification-only context build")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--context-only", "--verification-only", dest="context_only", action="store_true",
                       help="Build pinned PR context without selecting or generating review dimensions")
@@ -338,7 +408,8 @@ def main() -> None:
         print(json.dumps(build(args.repo_key, args.pr, args.head_sha, args.base_sha, args.output_root,
                                focus=focus, level=args.level,
                                verification_only=args.context_only,
-                               status_review_id=args.status_review_id, learning_only=args.learning_only), indent=2))
+                               status_review_id=args.status_review_id, learning_only=args.learning_only,
+                               include_participant_comments=args.include_participant_comments), indent=2))
     except (ContextError, OSError, ValueError, subprocess.TimeoutExpired) as exc:
         parser.exit(1, f"Context build failed: {exc}\n")
 

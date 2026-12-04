@@ -12,10 +12,14 @@ posts one idempotent inline thread per actionable finding, using the same
 finding ID in the summary and inline comment. The summary has a one-sentence
 purpose statement, grouped human-readable affected areas with nested subareas,
 revision-specific Change risk section written as bullets, and a compact
-`ID | Status | Finding` table. Severity, dimensions, and inline-thread links
-share the Finding cell. Keep IDs and status values nonbreaking so narrow
-rendered columns do not split them across lines; keep all three headers on one
-line.
+`ID | Status | Source | Finding` table. The Source column identifies the
+review bot, human commenters, or other review bots such as CodeRabbit and
+Platex. Severity, dimensions, and inline-thread links share the Finding cell.
+Comment feedback rows link to their original GitHub comment; accepted or
+follow-up comments remain in the ledger for `/review-bot verify`, and edited
+comment versions remain as `Superseded` rows. Keep IDs and status values
+nonbreaking so narrow rendered columns do not split them across lines; keep
+all four headers on one line.
 Scenario steps and their expected and actual results, evidence, and fixes stay
 in the inline comments. The summary ends
 with contextual-answer, learning-extraction, re-review, and verification commands. Its hidden
@@ -26,7 +30,8 @@ Adding the configured review label is the only event that automatically
 authorizes a full review. A changed head/base SHA or a `/review-bot re-review`
 comment requires an organization member to approve a marked PR comment before
 the bot starts a full review. A verified organization member can use
-`/review-bot verify` to check prior findings only. Waiting for approval on one
+`/review-bot verify` to check prior findings and accepted participant comments.
+Waiting for approval on one
 PR does not block other queued PRs.
 
 ## Stages
@@ -64,7 +69,11 @@ use `package-upgrades` and `cross-repo-dependencies`; mixed changes retain the
 normal applicable dimensions and add both package checks. The risk assessor,
 missing-context detector, and verifier remain part of the review. Preflight
 checks comments before a feedback cycle so bot-authored updates alone do not
-start a model session.
+start a model session. Context building separately collects PR conversation
+comments, inline review comments, and submitted review bodies for the review
+ledger. It excludes this bot's own comments, `/review-bot` commands, and
+`Review bot: yes/no` approval replies, while retaining human and other bot
+feedback.
 
 | Piece | File | Script or AI | Role |
 |---|---|---|---|
@@ -85,11 +94,11 @@ start a model session.
 | Context questions and answers | `context_questions.py` | Script | Posts one marked question per comment and finds PR-author answers for the detector to assess |
 | Missing-context detector | `.opencode/agents/missing-context-detector.md` | **AI** (subagent) | Asks zero or more distinct material questions (one per comment, no fixed cap), then evaluates author answers against pinned context |
 | Explanation quality | `skills/explanatory-answer/SKILL.md` | **AI** (review-runner) | General guidance for direct answers, causal reasoning, evidence, and requested Mermaid diagrams; this workflow maps it to finding fields |
-| Verifier | `.opencode/agents/review-verifier.md` | **AI** (subagent) | Independently tries to refute every proposed finding using only pinned sources |
-| Evidence gate | `review_evidence.py` | Script | Rejects findings without real pinned locations/references; caps at seven; requires one verdict per finding; renders the status template |
+| Verifier | `.opencode/agents/review-verifier.md` | **AI** (subagent) | Independently challenges proposed code findings and every new or edited human or bot comment disposition using pinned sources |
+| Evidence gate | `review_evidence.py` | Script | Rejects findings without pinned locations/references; caps code findings at seven; requires a disposition and independent verdict for every new or edited participant comment; renders the source-aware status template |
 | Affected-area summary | `review_evidence.py` | Script | Adds concise bullets derived from pinned changed paths to each status review |
 | Risk label publisher | `review_risk_label.py` | Script | Rechecks PR SHAs, applies exactly one risk label, and removes conflicting risk labels |
-| Verified approval label | `review_approval_label.py` | Script | Clears `dev-bot-review-approved` before a new full review; synchronizes it after full review or verification only when the ledger is empty or every finding is addressed |
+| Verified approval label | `review_approval_label.py` | Script | Clears `dev-bot-review-approved` before a new full review; synchronizes it after full review or verification only when no code finding or participant suggestion remains open |
 | Review ledger transport | Rehor `fabric-review-queue` preflight, `review_ledger.py`, `post_review.py` | Script | Embeds a public-safe ledger in the status review and restores it from GitHub before a model session |
 | Pending publication persistence | `persist_pending_publication.py` | Script | Reads the prepared body from disk, stores it through Bot Memory MCP, and verifies the exact body and revision in task state |
 | Inline publisher | `post_inline_comments.py` | Script | Posts or updates one anchored comment per confirmed finding on the current PR head, deduplicated by finding ID |
@@ -183,7 +192,7 @@ legacy-state reconciliation:
    |---|---|---|
    | `resume` | Task status is `in_progress`/`pr_changes` and its stored active head/base pair matches the PR | 0 (highest) |
    | `review` | A new event added the configured label, or the current head/base pair differs from the stored review pair and needs approval | 1 |
-   | `verify` | A new exact `/review-bot verify` comment from an organization member asks to check existing findings only | 1 |
+   | `verify` | A new exact `/review-bot verify` comment from an organization member asks to check open findings and accepted participant comments | 1 |
    | `command_reply` | A tracked, unpaused task has one or more organization-member top-level, inline, or submitted-review comments beginning with `/review-bot` that are not an exact top-level `verify` or `re-review` command | 1 |
    | `feedback_check` | SHA unchanged and preflight finds unseen human issue/review feedback; `/review-bot re-review` requests approval for a fresh pass | 2 |
    | `merge_complete` | GitHub confirms a tracked PR has merged | 0 |
@@ -228,9 +237,9 @@ and posts nothing; an operator must unpause it before the queue resumes.
 Re-review and verification commands are matched exactly from new top-level
 comments, bounded by the preflight timestamp, and deduplicated using comment
 IDs in task state. `/review-bot re-review` only starts an approval request; it
-does not authorize a full review. `/review-bot verify` checks prior findings
-only, updates the existing status review without incrementing its review
-number, and resolves threads only for findings whose addressed state the
+does not authorize a full review. `/review-bot verify` checks prior open
+findings and accepted participant comments, updates the existing status review
+without incrementing its review number, and resolves threads only for findings whose addressed state the
 verifier confirms. Both commands require a verified organization member.
 Ordinary feedback does not trigger a full review. Before starting a feedback
 session, preflight checks issue comments, review comments, and submitted reviews
@@ -602,19 +611,21 @@ This PR aligns the documented role response with the fields returned by the hand
 - The change updates a client-visible response contract.
 - Existing consumers may need to adapt.
 
-### Findings (4 total; 1 accepted, 1 rejected, 1 addressed, 1 follow-up)
+### Findings (6 total; 2 accepted, 1 rejected, 1 addressed, 1 follow-up, 1 informational)
 
-| ID | Status | Finding |
-|---|---|---|
-| `F1` | Accepted | **blocking** · correctness — [Thread](review-comment:F1) |
-| `F2` | Rejected | **suggestion** · architecture — Verifier refuted the proposed claim. |
-| `F3` | Addressed | **nit** · documentation — [Thread](review-comment:F3) |
-| `F4` | Follow-up | **blocking** · cross-repo-dependencies — [Thread](review-comment:F4) |
+| ID | Status | Source | Finding |
+|---|---|---|---|
+| `F1` | Accepted | Review bot | **blocking** · correctness — [Thread](review-comment:F1) |
+| `C1` | Accepted | CodeRabbit | Add a regression test for the new response field — [Comment](https://github.com/owner/repo/pull/42#discussion_r123) |
+| `F2` | Rejected | Review bot | **suggestion** · architecture — Verifier refuted the proposed claim. |
+| `C2` | Informational | Human (@developer) | Asked about rollout timing — [Comment](https://github.com/owner/repo/pull/42#issuecomment-234) |
+| `F3` | Addressed | Review bot | **nit** · documentation — [Thread](review-comment:F3) |
+| `F4` | Follow-up | Review bot | **blocking** · cross-repo-dependencies — [Thread](review-comment:F4) |
 
 ---
 
 - **Re-review:** Add a new top-level PR comment containing `/review-bot re-review`; the bot will ask for approval before reviewing.
-- **Verify findings:** Add a new top-level PR comment containing `/review-bot verify`; the bot checks existing findings only.
+- **Verify findings and comments:** Add a new top-level PR comment containing `/review-bot verify`; the bot rechecks open findings and accepted participant suggestions.
 - **Ask the bot:** Comment `/review-bot <question or request>` for an answer based on the pinned PR and review context.
 - Comment `/review-bot learning-extraction` to ask for reusable lessons from this PR.
 
