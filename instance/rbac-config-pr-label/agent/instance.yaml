@@ -7,6 +7,7 @@ preflights:
   - id: gh-pr-status
     with:
       task_key_prefix: "pr-label:"
+      blocked_retry_minutes: 120
       review_bot_author: platex-rehor-bot
       review_bot_markers:
         - dev-review-bot
