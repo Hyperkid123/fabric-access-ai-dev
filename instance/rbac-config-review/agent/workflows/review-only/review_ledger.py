@@ -19,7 +19,7 @@ RISK_MARKER_RE = re.compile(r"<!-- dev-review-bot:risk-assessment:v1:([A-Za-z0-9
 REVISION_RE = re.compile(r"<!-- dev-review-bot:fabric-access-review:([0-9a-f]{40}):([0-9a-f]{40}) -->")
 REVIEW_NUMBER_RE = re.compile(r"(?m)^## Review ([1-9]\d*)$")
 STATUS_SUMMARY_RE = re.compile(r"(?m)^## Review [1-9]\d*\r?\n\r?\n([^\r\n]+)")
-FINDING_ID_RE = re.compile(r"F[1-9]\d*")
+FINDING_ID_RE = re.compile(r"(?:F|C)[1-9]\d*")
 REFERENCE_ID_RE = re.compile(r"R[1-9]\d*")
 SHA_RE = re.compile(r"[0-9a-f]{40}")
 MAX_MARKER_LENGTH = 48_000
@@ -98,11 +98,13 @@ def public_ledger(ledger: object) -> list[dict]:
             raise LedgerError(f"{field} must be an object")
         ident = _text(entry.get("id"), f"{field}.id")
         if not FINDING_ID_RE.fullmatch(ident) or ident in seen:
-            raise LedgerError(f"{field}.id must be unique and use F1, F2, ... format")
+            raise LedgerError(f"{field}.id must be unique and use F1, F2, ... or C1, C2, ... format")
         seen.add(ident)
         status = entry.get("status", "open")
-        if not isinstance(status, str) or status not in {"open", "addressed", "rejected"}:
-            raise LedgerError(f"{field}.status must be open, addressed, or rejected")
+        if not isinstance(status, str) or status not in {"open", "addressed", "rejected", "informational", "superseded"}:
+            raise LedgerError(f"{field}.status must be open, addressed, rejected, informational, or superseded")
+        if ident.startswith("F") and status not in {"open", "addressed", "rejected"}:
+            raise LedgerError(f"{field}.status is invalid for a code finding")
         severity = entry.get("severity") or "not recorded"
         if not isinstance(severity, str) or not severity.strip():
             raise LedgerError(f"{field}.severity must be text")
@@ -123,6 +125,35 @@ def public_ledger(ledger: object) -> list[dict]:
         for key in ("first_flagged_sha", "last_checked_sha"):
             if key in entry:
                 public[key] = _sha(entry[key], f"{field}.{key}")
+        if ident.startswith("C"):
+            source_key = _text(entry.get("source_comment_key"), f"{field}.source_comment_key")
+            if not re.fullmatch(r"(?:issue|review-comment|review):[1-9]\d*", source_key):
+                raise LedgerError(f"{field}.source_comment_key is invalid")
+            source = _text(entry.get("source"), f"{field}.source")
+            author = _text(entry.get("source_author"), f"{field}.source_author")
+            url = _text(entry.get("source_comment_url"), f"{field}.source_comment_url")
+            if not url.startswith("https://github.com/"):
+                raise LedgerError(f"{field}.source_comment_url must be a GitHub URL")
+            updated_at = _text(entry.get("source_comment_updated_at"), f"{field}.source_comment_updated_at")
+            claim = _text(entry.get("claim"), f"{field}.claim")
+            disposition = entry.get("disposition")
+            if disposition not in {"accepted", "addressed", "rejected", "informational", "follow-up"}:
+                raise LedgerError(f"{field}.disposition is invalid")
+            public.update({
+                "category": "participant_feedback",
+                "source": source,
+                "source_author": author,
+                "source_comment_key": source_key,
+                "source_comment_url": url,
+                "source_comment_updated_at": updated_at,
+                "claim": claim,
+                "disposition": disposition,
+            })
+            if entry.get("status_note"):
+                public["status_note"] = _text(entry["status_note"], f"{field}.status_note")
+            ensure_public_content(json.dumps(public, ensure_ascii=False), f"Ledger feedback {ident}")
+            output.append(public)
+            continue
         if status == "rejected":
             note = _text(entry.get("status_note"), f"{field}.status_note")
             public["status_note"] = note

@@ -413,6 +413,166 @@ def validate_findings(data: object, manifest: dict, impact: dict) -> list[dict]:
     return validated
 
 
+def expected_feedback_comments(manifest: dict, ledger: list[dict]) -> dict[str, dict]:
+    comments = manifest.get("participant_comments", [])
+    if not isinstance(comments, list):
+        raise EvidenceError("manifest.participant_comments must be an array")
+    by_key = {}
+    for comment in comments:
+        if not isinstance(comment, dict):
+            raise EvidenceError("Participant comment must be an object")
+        key = required_text(comment.get("comment_key"), "participant comment_key")
+        if key in by_key:
+            raise EvidenceError(f"Duplicate participant comment: {key}")
+        by_key[key] = comment
+    prior = {entry.get("source_comment_key"): entry for entry in ledger
+             if isinstance(entry, dict) and isinstance(entry.get("source_comment_key"), str)}
+    return {
+        key: comment for key, comment in by_key.items()
+        if key not in prior or prior[key].get("source_comment_updated_at") != comment.get("updated_at")
+    }
+
+
+def validate_participant_feedback(data: object, manifest: dict, ledger: list[dict]) -> list[dict]:
+    """Require an explicit disposition for each new or edited participant comment."""
+    if not isinstance(data, dict) or not isinstance(data.get("participant_feedback"), list):
+        raise EvidenceError("Expected participant_feedback array")
+    expected = expected_feedback_comments(manifest, ledger)
+    by_key = {}
+    for item in data["participant_feedback"]:
+        if not isinstance(item, dict):
+            raise EvidenceError("Participant feedback entry must be an object")
+        key = required_text(item.get("comment_key"), "participant_feedback.comment_key")
+        if key not in expected or key in by_key:
+            raise EvidenceError(f"Unexpected or duplicate participant feedback: {key}")
+        disposition = item.get("disposition")
+        if disposition not in {"accepted", "addressed", "rejected", "informational", "follow-up"}:
+            raise EvidenceError(f"Unsupported participant feedback disposition: {disposition}")
+        summary = required_text(item.get("summary"), "participant_feedback.summary")
+        if len(summary) > 500:
+            raise EvidenceError("Participant feedback summary exceeds 500 characters")
+        reason = required_text(item.get("reason"), "participant_feedback.reason")
+        if len(reason) > 1200:
+            raise EvidenceError("Participant feedback reason exceeds 1200 characters")
+        refs = []
+        if disposition == "addressed":
+            raw_refs = item.get("refs")
+            if not isinstance(raw_refs, list) or not raw_refs:
+                raise EvidenceError("Addressed participant feedback needs pinned code references")
+            refs = [validate_ref(ref, manifest) for ref in raw_refs]
+        elif item.get("refs") not in (None, []):
+            raise EvidenceError("Only addressed participant feedback may include refs")
+        by_key[key] = {
+            "comment_key": key, "disposition": disposition,
+            "summary": summary, "reason": reason, "refs": refs,
+        }
+    if set(by_key) != set(expected):
+        missing = sorted(set(expected) - set(by_key))
+        raise EvidenceError("Every new or edited participant comment needs a disposition: "
+                            + ", ".join(missing[:10]))
+    return list(by_key.values())
+
+
+def classify_participant_feedback(feedback: list[dict], data: object) -> list[dict]:
+    """Independently check each new or edited comment disposition."""
+    if not isinstance(data, dict) or not isinstance(data.get("feedback_verdicts"), list):
+        raise EvidenceError("Expected feedback_verdicts array")
+    expected = {item["comment_key"]: item for item in feedback}
+    by_key = {}
+    for verdict in data["feedback_verdicts"]:
+        if not isinstance(verdict, dict):
+            raise EvidenceError("Participant feedback verdict must be an object")
+        key = required_text(verdict.get("comment_key"), "feedback_verdict.comment_key")
+        status = verdict.get("status")
+        if key not in expected or key in by_key or status not in {"confirmed", "refuted", "uncertain"}:
+            raise EvidenceError(f"Unexpected or invalid participant feedback verdict: {key}")
+        required_text(verdict.get("refutation_check"), "feedback_verdict.refutation_check")
+        required_text(verdict.get("reason"), "feedback_verdict.reason")
+        by_key[key] = verdict
+    if set(by_key) != set(expected):
+        raise EvidenceError("Verifier must return exactly one verdict per new or edited participant comment")
+    result = []
+    for item in feedback:
+        verdict = by_key.get(item["comment_key"])
+        disposition = item["disposition"]
+        status_note = item["reason"]
+        status = {
+            "accepted": "open", "addressed": "addressed",
+            "rejected": "rejected", "informational": "informational",
+            "follow-up": "open",
+        }[disposition]
+        if verdict:
+            if verdict["status"] == "confirmed":
+                status_note = verdict["reason"]
+            elif verdict["status"] == "refuted":
+                if disposition in {"addressed", "rejected", "informational"}:
+                    status = "open"
+                    disposition = "accepted"
+                else:
+                    status = "rejected"
+                status_note = "Independent verification did not confirm the proposed disposition: " + verdict["reason"]
+            else:
+                status = "open"
+                if disposition not in {"follow-up"}:
+                    disposition = "accepted"
+                status_note = "Independent verification was uncertain; follow-up is required: " + verdict["reason"]
+        result.append({**item, "disposition": disposition, "status": status,
+                       "status_note": status_note})
+    return result
+
+
+def merge_participant_feedback(ledger: list[dict], feedback: list[dict], manifest: dict) -> list[dict]:
+    comments = {item["comment_key"]: item for item in manifest.get("participant_comments", [])}
+    existing = {item.get("source_comment_key"): item for item in ledger
+                if isinstance(item, dict) and isinstance(item.get("source_comment_key"), str)}
+    next_id = max((int(item["id"][1:]) for item in ledger
+                   if isinstance(item.get("id"), str) and re.fullmatch(r"C[1-9]\d*", item["id"])), default=0) + 1
+    updated = list(ledger)
+    indexes = {item.get("source_comment_key"): index for index, item in enumerate(updated)
+               if isinstance(item, dict) and isinstance(item.get("source_comment_key"), str)}
+    for item in feedback:
+        comment = comments[item["comment_key"]]
+        previous = existing.get(item["comment_key"])
+        edited = (previous is not None
+                  and previous.get("source_comment_updated_at") != comment.get("updated_at"))
+        if edited:
+            old_index = indexes[item["comment_key"]]
+            updated[old_index] = {
+                **updated[old_index],
+                "status": "superseded",
+                "disposition": "informational",
+                "status_note": "The author edited this comment; the latest version is tracked separately.",
+            }
+        ident = previous["id"] if previous and not edited else f"C{next_id}"
+        if previous is None or edited:
+            next_id += 1
+        entry = {
+            "id": ident,
+            "status": item["status"],
+            "severity": "suggestion",
+            "category": "participant_feedback",
+            "source_dimensions": ["participant-feedback"],
+            "source": comment["source"],
+            "source_author": comment["author"],
+            "source_comment_key": item["comment_key"],
+            "source_comment_url": comment["url"],
+            "source_comment_updated_at": comment["updated_at"],
+            "claim": item["summary"],
+            "status_note": item["status_note"],
+            "disposition": item["disposition"],
+            "first_flagged_sha": previous.get("first_flagged_sha", manifest["pr"]["head_sha"]) if previous else manifest["pr"]["head_sha"],
+            "last_checked_sha": manifest["pr"]["head_sha"],
+        }
+        if item["status"] == "addressed":
+            entry["status_evidence"] = {"explanation": item["reason"], "refs": item["refs"]}
+        if item["comment_key"] in indexes and not edited:
+            updated[indexes[item["comment_key"]]] = entry
+        else:
+            indexes[item["comment_key"]] = len(updated)
+            updated.append(entry)
+    return updated
+
+
 def classify_findings(findings: list[dict], data: object) -> tuple[list[dict], list[dict]]:
     """Separate confirmed findings from verifier-rejected candidates."""
     if not isinstance(data, dict) or not isinstance(data.get("verdicts"), list):
@@ -452,6 +612,8 @@ def render_inline_comments(findings: list[dict]) -> list[dict]:
     """Render validated findings as line-anchored GitHub review comments."""
     comments = []
     for finding in findings:
+        if finding.get("source_comment_key"):
+            continue
         location = finding["location"]
         side = "RIGHT" if location["side"] == "added" else "LEFT"
         body_parts = [
@@ -725,38 +887,43 @@ def nonbreaking_table_text(value: object) -> str:
 def finding_disposition(item: dict) -> str:
     status = str(item.get("status", "open"))
     if status == "open":
-        return "Follow-up" if item.get("category") == "cross_repo" else "Accepted"
+        return "Follow-up" if (item.get("category") == "cross_repo"
+                                or item.get("disposition") == "follow-up") else "Accepted"
     return {
         "addressed": "Addressed",
         "rejected": "Rejected",
         "follow-up": "Follow-up",
+        "informational": "Informational",
+        "superseded": "Superseded",
     }.get(status, status.replace("_", " ").title())
 
 
 def findings_table(findings: list[dict]) -> list[str]:
     lines = [
-        "| ID | Status | Finding |",
-        "|---|---|---|",
+        "| ID | Status | Source | Finding |",
+        "|---|---|---|---|",
     ]
     if not findings:
-        lines.append("| — | — | No confirmed findings. |")
+        lines.append("| — | — | — | No findings or participant feedback. |")
         return lines
     for item in findings:
         ident = item["id"]
         status = str(item.get("status", "open"))
         disposition = finding_disposition(item)
-        finding = (
-            f"**{item.get('severity') or 'not recorded'}** · "
-            f"{dimension_label(item)}"
-        )
-        if status == "rejected":
+        source = item.get("source") or "Review bot"
+        if item.get("source_comment_url"):
+            finding = f"{table_cell(item.get('claim') or 'Participant comment')} — [Comment]({item['source_comment_url']})"
+        else:
+            finding = (f"**{item.get('severity') or 'not recorded'}** · "
+                       f"{dimension_label(item)}")
+        if status == "rejected" or item.get("source_comment_url"):
             if item.get("status_note"):
                 finding += f" — {table_cell(item['status_note'])}"
-        else:
+        elif not item.get("source_comment_url"):
             finding += f" — [Thread](review-comment:{ident})"
         lines.append(
             f"| <code>{nonbreaking_table_text(ident)}</code> | "
-            f"{nonbreaking_table_text(disposition)} | {table_cell(finding)} |"
+            f"{nonbreaking_table_text(disposition)} | {table_cell(source)} | {table_cell(finding)} |"
         )
     return lines
 
@@ -853,7 +1020,15 @@ def validate_verifications(data: object, ledger: list[dict], manifest: dict) -> 
     """Validate re-checks of currently-open ledger entries against the new revision."""
     if not isinstance(data, dict) or not isinstance(data.get("verifications"), list):
         raise EvidenceError("Expected verifications array")
-    expected_ids = {entry["id"] for entry in open_entries(ledger)}
+    current_comments = {item.get("comment_key"): item for item in manifest.get("participant_comments", [])
+                        if isinstance(item, dict)}
+    expected_ids = {
+        entry["id"] for entry in open_entries(ledger)
+        if not (entry["id"].startswith("C")
+                and entry.get("source_comment_key") in current_comments
+                and entry.get("source_comment_updated_at")
+                != current_comments[entry["source_comment_key"]].get("updated_at"))
+    }
     verifications = data["verifications"]
     by_id: dict[str, dict] = {}
     for item in verifications:
@@ -993,10 +1168,13 @@ def compact_status_line(findings: list[dict]) -> str:
     rejected_count = dispositions.count("Rejected")
     addressed_count = dispositions.count("Addressed")
     follow_up_count = dispositions.count("Follow-up")
+    informational_count = dispositions.count("Informational")
+    superseded_count = dispositions.count("Superseded")
     return (
         f"Findings ({len(findings)} total; {accepted_count} accepted, "
         f"{rejected_count} rejected, {addressed_count} addressed, "
-        f"{follow_up_count} follow-up)"
+        f"{follow_up_count} follow-up, {informational_count} informational, "
+        f"{superseded_count} superseded)"
     )
 
 
@@ -1143,6 +1321,10 @@ def main() -> None:
     parser.add_argument("--ledger", type=Path, help="Path to the previous cycle's ledger.json, if any")
     parser.add_argument("--verifications", type=Path, help="Proposed re-checks of open ledger entries")
     parser.add_argument("--verification-verdicts", type=Path, help="review-verifier's verdicts for 'addressed' re-checks")
+    parser.add_argument("--participant-feedback", type=Path,
+                        help="New or edited PR comment dispositions during verification-only")
+    parser.add_argument("--feedback-verdicts", type=Path,
+                        help="Independent review-verifier decisions for participant feedback")
     parser.add_argument("--update-count", type=int,
                         help="Current review count; full reviews increment it, verification-only runs preserve it")
     parser.add_argument("--verification-only", action="store_true",
@@ -1202,9 +1384,11 @@ def main() -> None:
             args.risk_assessment.write_text(json.dumps(risk_assessment, indent=2) + "\n")
         if args.verification_only:
             if (args.ledger is None or args.verifications is None or args.verification_verdicts is None
-                    or args.ledger_output is None or args.update_count is None):
+                    or args.ledger_output is None or args.update_count is None
+                    or args.participant_feedback is None or args.feedback_verdicts is None):
                 raise EvidenceError("--verification-only requires --ledger, --verifications, "
-                                    "--verification-verdicts, --ledger-output, and --update-count")
+                                    "--verification-verdicts, --ledger-output, --update-count, "
+                                    "--participant-feedback, and --feedback-verdicts")
             last_verification = verification_status_line(
                 manifest, args.verification_command_id, datetime.now(timezone.utc)
             )
@@ -1221,6 +1405,13 @@ def main() -> None:
                 verifications, json.loads(args.verification_verdicts.read_text())
             )
             new_ledger = apply_ledger_updates(ledger, [], resolved, manifest["pr"]["head_sha"])
+            feedback = validate_participant_feedback(
+                json.loads(args.participant_feedback.read_text()), manifest, ledger
+            )
+            feedback = classify_participant_feedback(
+                feedback, json.loads(args.feedback_verdicts.read_text())
+            )
+            new_ledger = merge_participant_feedback(new_ledger, feedback, manifest)
             rejected = []
             update_count = args.update_count
         else:
@@ -1229,8 +1420,10 @@ def main() -> None:
             findings_data = json.loads(args.findings.read_text())
             summary = validate_pr_summary(findings_data, manifest)
             findings = validate_findings(findings_data, manifest, impact)
-            accepted, rejected = classify_findings(findings, json.loads(args.verdicts.read_text()))
+            verdict_data = json.loads(args.verdicts.read_text())
+            accepted, rejected = classify_findings(findings, verdict_data)
             if args.ledger is None:
+                ledger = []
                 new_ledger = apply_ledger_updates(
                     [], accepted, [], manifest["pr"]["head_sha"], rejected
                 )
@@ -1245,6 +1438,9 @@ def main() -> None:
                     ledger, accepted, resolved, manifest["pr"]["head_sha"], rejected
                 )
                 update_count = args.update_count + 1
+            feedback = validate_participant_feedback(findings_data, manifest, ledger)
+            feedback = classify_participant_feedback(feedback, verdict_data)
+            new_ledger = merge_participant_feedback(new_ledger, feedback, manifest)
         format_name = "standard" if args.verification_only else manifest.get("format", "standard")
         if format_name == "custom":
             if not args.skill_results:
@@ -1294,15 +1490,21 @@ def main() -> None:
                 {
                     "id": item["id"],
                     "status": "rejected",
+                    "source": item.get("source") or "Review bot",
                     "severity": item.get("severity", "not recorded"),
                     "source_dimensions": item.get("source_dimensions", []),
                     "category": item.get("category"),
+                    "source_comment_key": item.get("source_comment_key"),
+                    "source_comment_url": item.get("source_comment_url"),
+                    "summary": item.get("claim"),
                     "reason": item.get("status_note"),
                 }
                 for item in new_ledger if item.get("status") == "rejected"
             ],
             "finding_statuses": [
-                {"id": item["id"], "status": finding_disposition(item)}
+                {"id": item["id"], "status": finding_disposition(item),
+                 "source": item.get("source") or "Review bot",
+                 "source_comment_url": item.get("source_comment_url")}
                 for item in new_ledger
             ],
         }, indent=2))
