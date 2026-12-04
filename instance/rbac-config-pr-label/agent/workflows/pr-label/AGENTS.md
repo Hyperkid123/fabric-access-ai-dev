@@ -161,11 +161,19 @@ the matching path:
 - **PR closed without merge**: `task_update` `done` + `paused_reason`
   explaining the closure; do not delete branches.
 - **Unresolvable**: record the verified blocker in `task_update` as
-  `paused_reason` and `metadata.blockers` (a list of current blocker
-  descriptions). Preserve the wording and order when the blockers are
-  unchanged, so preflight can pace repeats; clear resolved blockers.
-  For a new blocker, post a PR comment explaining it and send
-  `/slack-notify` `needs_help`. Leave the label on.
+  `paused_reason` and `metadata.blockers` — a list of objects, one per
+  current blocker: `code` is a short stable slug (for example
+  `setup-initdb-exit-126`, `konflux-401`) kept byte-identical while that
+  same blocker persists, `detail` is the free-text description. The
+  preflight paces repeats on the code set, so reworded details never
+  re-trigger a cycle. Add a code for a new blocker, remove it when that
+  blocker resolves, and never rename the code of a persisting blocker —
+  the whole list is replaced on each `task_update`. Plain-text entries
+  (legacy tasks) are paced as a set: rewording stays paced, but a
+  same-count replacement is not distinguished until the retry interval
+  rechecks — prefer codes. Clear resolved blockers. For a new blocker,
+  post a PR comment explaining it and send `/slack-notify` `needs_help`.
+  Leave the label on.
   Slack delivery failure is non-fatal — note it and continue, never a blocker.
 
 Handle one PR issue, then stop.
