@@ -111,6 +111,9 @@ def jira(planner, coordinator, monkeypatch, tmp_path):
 def test_sandbox_handoff_builds_request_in_memory(planner, jira, monkeypatch):
     store, tmp_path = jira
     monkeypatch.setenv("REHOR_INPUT_SOURCE", "sandbox")
+    previous = make_issue("RHCLOUD-103", parent="RHCLOUD-100", labels=[CONTROL_LABEL])
+    previous["fields"]["status"] = {"name": "Closed"}
+    store[previous["key"]] = previous
     request = planner.current_request("RHCLOUD-101", "504", "RHCLOUD-100")
     assert request["control_key"] == "RHCLOUD-101"
     assert request["comment_id"] == "504"

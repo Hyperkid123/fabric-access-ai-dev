@@ -134,9 +134,10 @@ uses `BOT_JIRA_PROJECT` / `FABRIC_JIRA_PROJECT`.
 1. Put the project goal and acceptance criteria on the parent Epic. Add
    repo:<name> labels for the repositories the planner may use, and declare
    project documentation on the Epic or control ticket when needed.
-2. Create exactly one direct-child control ticket for the Team, set its Jira
+2. Keep one open direct-child control ticket for the Team, set its Jira
    Team field, and add dev-bot-coordinator. Keep repository, phase, and
-   implementation labels off the control ticket.
+   implementation labels off the control ticket. Previous control tickets can
+   remain under the same parent after completion.
 3. Make implementation tickets direct children of the same Epic with the same
    Team ID. The planner includes all such tickets in its coverage map.
 4. Request a plan on the control ticket:

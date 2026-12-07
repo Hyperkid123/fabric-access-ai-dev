@@ -217,6 +217,24 @@ def test_handoff_rechecks_team(jira_store):
     assert len(writes) == write_count
 
 
+@pytest.mark.parametrize("status", ["Closed", "Done", "Resolved", "Release Pending"])
+def test_handoff_ignores_finished_control_sibling(jira_store, status):
+    store, writes = jira_store
+    control = store["RHCLOUD-101"]
+    previous = issue("RHCLOUD-103", labels=[CONFIG[0]], status=status)
+    store[previous["key"]] = previous
+    children, assessment = actions.fresh_assessment(control, CONFIG)
+    assert [child["key"] for child in children] == ["RHCLOUD-102"]
+    assert assessment["gaps"] == []
+
+    assert actions.handoff(approved_handoff(store), CONFIG)["ticket_key"] == "RHCLOUD-102"
+    assert all(args.get("issue_key") != previous["key"] for _, args in writes)
+
+    previous["fields"]["status"]["name"] = "New"
+    _, reopened = actions.fresh_assessment(control, CONFIG)
+    assert "Parent has multiple same-Team control tickets" in reopened["gaps"]
+
+
 def test_handoff_recognizes_unassigned_placeholder_without_sprint(jira_store):
     store, writes = jira_store
     child = store["RHCLOUD-102"]

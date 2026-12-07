@@ -538,7 +538,7 @@ def fresh_assessment(control: dict, config: tuple[str, str, str]) -> tuple[list[
         raise ValueError("Control ticket Team ID differs from the bot catalog")
     parent = parent_key(control)
     siblings = search_all(f'parent = "{parent}" ORDER BY key ASC')
-    children = implementation_children(siblings, control, team_field_id)
+    children = implementation_children(siblings, control, team_field_id, control_label)
     other_controls = [issue for issue in children if control_label in labels(issue)]
     assessment = evaluate(
         control,
@@ -934,7 +934,7 @@ def published_plan_revision(control: dict, approval_comment_id: str) -> dict | N
 def approve_setup(request: dict, config: tuple[str, str, str]) -> dict:
     """Apply the approved setup and hand off eligible tickets in its first phase."""
     control = checked_control(request["control_key"], config)
-    _, team_field_id, implementation_label = config
+    control_label, team_field_id, implementation_label = config
     comment_id = str(request.get("request_comment_id") or "")
     if not comment_id:
         raise ValueError("request_comment_id is required")
@@ -955,7 +955,7 @@ def approve_setup(request: dict, config: tuple[str, str, str]) -> dict:
     repo_names = set(load_project_repos())
     parent = parent_key(control)
     siblings = search_all(f'parent = "{parent}" ORDER BY key ASC')
-    children = implementation_children(siblings, control, team_field_id)
+    children = implementation_children(siblings, control, team_field_id, control_label)
     planner_plan = current_planner_plan(control, children, team_field_id, repo_names)
     if not planner_plan["current"]:
         raise ValueError("No current PLANNER technical plan covers the current Jira tickets")
@@ -1030,7 +1030,7 @@ def approve_setup(request: dict, config: tuple[str, str, str]) -> dict:
                     remove_ticket_from_epic(proposal_id, parent)
         control = get_issue(key_of(control))
         siblings = search_all(f'parent = "{parent}" ORDER BY key ASC')
-        children = implementation_children(siblings, control, team_field_id)
+        children = implementation_children(siblings, control, team_field_id, control_label)
         planner_plan = current_planner_plan(control, children, team_field_id, repo_names)
         if not planner_plan["current"]:
             raise ValueError("The planner plan no longer matches Jira after its approved ticket creation")
@@ -1072,7 +1072,6 @@ def approve_setup(request: dict, config: tuple[str, str, str]) -> dict:
     if not phase_by_ticket or "phase:01" not in assignments:
         raise ValueError("Setup proposal must assign at least one phase:01 ticket")
     parent = parent_key(control)
-    control_label = config[0]
     if any(control_label in labels(item) for item in children):
         raise ValueError("Parent has multiple same-Team control tickets")
     child_keys = {key_of(item) for item in children}
