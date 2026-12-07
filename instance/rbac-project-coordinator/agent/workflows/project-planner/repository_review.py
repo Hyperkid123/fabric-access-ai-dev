@@ -38,14 +38,17 @@ def validate_review(review: dict, manifest: dict) -> list[str]:
 def review_from_comment(body: str) -> dict | None:
     if not body.strip().casefold().startswith("planner: planner update - repository mapping"):
         return None
-    match = re.search(r"```planner-repository-review\s*(.*?)\s*```", body, re.I | re.S)
-    if not match:
-        return None
-    try:
-        value = json.loads(match[1])
-    except json.JSONDecodeError:
-        return None
-    return value if isinstance(value, dict) else None
+    # Jira may drop custom Markdown fence info strings when it stores or
+    # returns comments. Read any fenced JSON payload and let the caller bind
+    # it to the request and validate its ticket assignments.
+    for match in re.finditer(r"```[^\r\n]*\r?\n(.*?)```", body, re.S):
+        try:
+            value = json.loads(match[1].strip())
+        except json.JSONDecodeError:
+            continue
+        if isinstance(value, dict) and isinstance(value.get("tickets"), list):
+            return value
+    return None
 
 
 def render_review(review: dict) -> str:
