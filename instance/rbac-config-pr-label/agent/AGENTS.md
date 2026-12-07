@@ -20,6 +20,25 @@ aligned during the rollback window.
 - Only tasks whose `external_key` starts with `pr-label:` belong to this
   instance.
 
+## Task tools are Code Mode-only
+
+In this OpenCode-native runtime the bot-memory MCP tools — `task_list`,
+`task_add`, `task_check_capacity`, `task_get`, `task_update`,
+`bot_status_update`, `progress_store`, `task_outcome_report`, `task_remove`,
+`memory_*` — are NOT first-class tools. They appear in no direct tool list.
+Call them only through Code Mode `execute`:
+
+- Invoke as `tools["bot-memory"].task_add({ ... })` (same shape for every
+  bot-memory tool). The cycle prompt's `task_add`/`task_check_capacity` claim
+  instruction means this exact path.
+- When unsure of a signature, run
+  `search({ query: "<tool-name>", namespace: "bot-memory" })` inside `execute`.
+- The same applies to the `mcp-atlassian` (Jira) tools.
+
+Their absence from the first-class tool list is normal, not an outage. Report
+"task tools unavailable" ONLY when `execute` itself errors or the `bot-memory`
+namespace is missing from `search` results — include that error evidence.
+
 ## Repository guidance
 
 When a task needs repo-specific implementation guidance, read the matching
