@@ -9,12 +9,11 @@ import json
 import re
 from datetime import datetime, timezone
 from html import escape as html_escape
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from urllib.parse import quote
 
 from impact_analysis import changed_lines
 from public_comment_safety import ensure_public_content
-from review_comment_footer import LEARNING_STEP
 from review_ledger import encode_risk_assessment
 
 
@@ -24,39 +23,6 @@ class EvidenceError(ValueError):
 
 _SEVERITIES = {"blocking", "suggestion", "nit", "question"}
 _REFERENCE_ID = re.compile(r"R[1-9]\d*")
-_AREA_DESCRIPTIONS = {
-    ".": "Repository configuration and shared developer tooling",
-    "deploy": "Runtime deployment and rollout configuration",
-    "docs": "Project guides and operational documentation",
-    "rbac/core": "Core authorization checks and permission evaluation",
-    "rbac/management": "Management APIs and principal/group data models",
-    "rbac/rbac": "RBAC application behavior and policy enforcement",
-    "scripts/debezium": "Debezium event consumption and integration behavior",
-    "scripts/local_ryw_test": "Local read-your-write integration test tooling",
-    "scripts/validations": "API and workflow validation scenarios",
-    "tests/core": "Core authorization unit and integration tests",
-    "tests/management": "Management API, migration, and data-model tests",
-    "tests/rbac": "RBAC API and policy behavior tests",
-}
-_AREA_WORDS = {
-    "api": "API", "aws": "AWS", "ci": "CI", "cd": "CD", "cve": "CVE",
-    "db": "database", "e2e": "end-to-end", "http": "HTTP", "jwt": "JWT",
-    "k8s": "Kubernetes", "rbac": "RBAC", "ryw": "read-your-write",
-    "sql": "SQL", "ui": "UI",
-}
-_ROOT_FILE_DESCRIPTIONS = {
-    ".gitignore": "Version-control ignore rules",
-    ".pre-commit-config.yaml": "Pre-commit quality checks",
-    "contributing.md": "Contributor workflow and review guidance",
-    "dockerfile": "Container image build steps",
-    "makefile": "Build, validation, and developer commands",
-    "pyproject.toml": "Python packaging and tool configuration",
-    "readme.md": "Project overview and setup guidance",
-    "setup.cfg": "Python packaging and test configuration",
-    "tox.ini": "Python test and lint environments",
-}
-
-
 def required_text(value: object, field: str) -> str:
     if not isinstance(value, str) or not value.strip():
         raise EvidenceError(f"{field} must be non-empty text")
@@ -668,152 +634,6 @@ def validate_pr_summary(data: object, manifest: dict) -> str:
     return summary
 
 
-def _inline_code(value: str) -> str:
-    value = value.replace("\r", " ").replace("\n", " ")
-    ticks = max((len(match.group(0)) for match in re.finditer(r"`+", value)), default=0)
-    fence = "`" * (ticks + 1)
-    padding = " " if (value.startswith(("`", " ")) or value.endswith(("`", " "))) else ""
-    return f"{fence}{padding}{value}{padding}{fence}"
-
-
-def affected_area_lines(manifest: dict) -> list[str]:
-    """Describe every changed area in readable bullets from pinned impact data."""
-    impact_path = manifest.get("impact_path")
-    if not isinstance(impact_path, str):
-        return ["- Changed-path details are unavailable."]
-    try:
-        impact = json.loads(Path(impact_path).read_text())
-    except (OSError, json.JSONDecodeError):
-        return ["- Changed-path details are unavailable."]
-    files = impact.get("changed_files") if isinstance(impact, dict) else None
-    if not isinstance(files, list):
-        return ["- Changed-path details are unavailable."]
-    paths = sorted({path for path in files if isinstance(path, str) and path.strip()})
-    if not paths:
-        return ["- No changed paths were found in the pinned diff."]
-
-    dependency_names = {
-        "go.mod": "Go dependencies", "go.sum": "Go dependencies",
-        "go.work": "Go dependencies", "go.work.sum": "Go dependencies",
-        "package.json": "JavaScript dependencies", "package-lock.json": "JavaScript dependencies",
-        "npm-shrinkwrap.json": "JavaScript dependencies", "yarn.lock": "JavaScript dependencies",
-        "pnpm-lock.yaml": "JavaScript dependencies", "cargo.toml": "Rust dependencies",
-        "cargo.lock": "Rust dependencies", "pipfile": "Python dependencies",
-        "pipfile.lock": "Python dependencies", "pyproject.toml": "Python dependencies",
-        "poetry.lock": "Python dependencies", "uv.lock": "Python dependencies",
-        "gemfile": "Ruby dependencies", "gemfile.lock": "Ruby dependencies",
-        "pom.xml": "JVM dependencies", "build.gradle": "JVM dependencies",
-        "build.gradle.kts": "JVM dependencies", "gradle.lockfile": "JVM dependencies",
-        "libs.versions.toml": "JVM dependencies", "packages.lock.json": ".NET dependencies",
-        "composer.json": "PHP dependencies", "composer.lock": "PHP dependencies",
-        "mix.exs": "Elixir dependencies", "mix.lock": "Elixir dependencies",
-        "pubspec.yaml": "Dart dependencies", "pubspec.lock": "Dart dependencies",
-    }
-    grouped: dict[str, list[str]] = {}
-    dependency_groups: set[str] = set()
-    for path in paths:
-        parsed = PurePosixPath(path)
-        filename = parsed.name
-        ecosystem = dependency_names.get(filename.casefold())
-        if filename.casefold().startswith("requirements") and filename.casefold().endswith(".txt"):
-            ecosystem = "Python dependencies"
-        if ecosystem:
-            parent = str(parsed.parent)
-            area = f"{parent} — {ecosystem}" if parent != "." else ecosystem
-            dependency_groups.add(area)
-            grouped.setdefault(area, []).append(filename)
-            continue
-        parent_parts = parsed.parent.parts
-        area = "/".join(parent_parts[:2]) + "/" if parent_parts else "."
-        grouped.setdefault(area, []).append(path)
-
-    categories: dict[str, list[tuple[str, str]]] = {}
-    root_files: dict[str, list[str]] = {}
-    for area, items in grouped.items():
-        normalized_area = area.rstrip("/")
-        if area in dependency_groups:
-            parent, separator, ecosystem = area.partition(" — ")
-            location = f"{parent}/" if separator else "repository root"
-            names = ", ".join(_inline_code(name) for name in sorted(set(items)))
-            description = f"{ecosystem} package versions ({names})"
-            categories.setdefault("Dependencies", []).append((description, location))
-            continue
-        if area == ".":
-            for path in sorted(set(items)):
-                filename = PurePosixPath(path).name
-                suffix = PurePosixPath(filename).suffix.casefold()
-                description = _ROOT_FILE_DESCRIPTIONS.get(filename.casefold())
-                if description is None:
-                    if suffix == ".md":
-                        description = "Project documentation"
-                    elif suffix in {".yaml", ".yml", ".toml", ".ini", ".cfg"}:
-                        description = "Project and tool configuration"
-                    elif suffix in {".py", ".sh"}:
-                        description = "Shared developer automation"
-                    else:
-                        description = "Shared project metadata and tooling"
-                root_files.setdefault(description, []).append(filename)
-            continue
-
-        parts = normalized_area.split("/")
-        top = parts[0]
-        descriptions = _AREA_DESCRIPTIONS.get(normalized_area)
-        if descriptions is None:
-            words = [
-                " ".join(_AREA_WORDS.get(word.casefold(), word.title())
-                         for word in re.split(r"[-_]+", component))
-                for component in parts if component != "."
-            ]
-            descriptions = " / ".join(words) if words else _AREA_DESCRIPTIONS["."]
-            if top == "rbac":
-                descriptions = "RBAC " + " / ".join(words[1:] or words)
-            elif top == "tests":
-                descriptions = "Test coverage for " + " / ".join(words[1:] or words)
-            elif top == "scripts":
-                descriptions = "Scripts for " + " / ".join(words[1:] or words)
-            elif top == "docs":
-                descriptions = "Documentation for " + " / ".join(words[1:] or words)
-            elif top == "deploy":
-                descriptions = "Deployment setup for " + " / ".join(words[1:] or words)
-            elif top == "instance":
-                descriptions = "Bot instance " + " / ".join(words[1:] or words)
-
-        category = {
-            "rbac": "RBAC",
-            "tests": "Tests",
-            "scripts": "Scripts and integration tooling",
-            "docs": "Documentation",
-            "deploy": "Deployment",
-            "instance": "Bot configuration",
-        }.get(top, descriptions)
-        location = f"{normalized_area}/"
-        categories.setdefault(category, []).append((descriptions, location))
-
-    for description, filenames in root_files.items():
-        shown = ", ".join(_inline_code(name) for name in sorted(set(filenames)))
-        categories.setdefault("Repository configuration and tooling", []).append(
-            (f"{description} ({shown})", "repository root")
-        )
-
-    category_order = {
-        "RBAC": 0,
-        "Tests": 1,
-        "Documentation": 2,
-        "Deployment": 3,
-        "Scripts and integration tooling": 4,
-        "Dependencies": 5,
-        "Repository configuration and tooling": 6,
-        "Bot configuration": 7,
-    }
-    lines: list[str] = []
-    for category in sorted(categories, key=lambda item: (category_order.get(item, 99), item)):
-        lines.append(f"- **{category}**")
-        for description, location in sorted(set(categories[category])):
-            where = "repository root" if location == "repository root" else f"`{location}`"
-            lines.append(f"  - {description} ({where})")
-    return lines
-
-
 def validate_risk_assessment(data: object, manifest: dict,
                              *, allow_stale: bool = False) -> dict:
     """Validate a classifier result and bind it to changed files and revision."""
@@ -904,7 +724,7 @@ def findings_table(findings: list[dict]) -> list[str]:
         "|---|---|---|---|",
     ]
     if not findings:
-        lines.append("| — | — | — | No findings or participant feedback. |")
+        lines.append("| — | — | — | No review comments. |")
         return lines
     for item in findings:
         ident = item["id"]
@@ -947,35 +767,11 @@ def verification_status_line(manifest: dict, command_ids: list[int], verified_at
             f"requested by {requests}.")
 
 
-def _risk_section(assessment: dict | None) -> list[str]:
-    if assessment is None:
-        return []
-    level = assessment["risk"]
-    explanation = " ".join(assessment["explanation"].split())
-    points = []
-    for item in re.split(r";\s*|(?<=[.!?])\s+(?=[A-Z0-9])", explanation):
-        point = item.strip().rstrip(".;")
-        if point:
-            points.append(point[0].upper() + point[1:] + ".")
-    lines = [
-        "### Change risk",
-        f"**Risk:** `{level}-risk`",
-        *(f"- {point}" for point in points),
-    ]
-    if assessment.get("stale"):
-        lines.append(
-            "**Assessment status:** This applies to a previous revision; the risk label "
-            "should be treated as stale until a newly approved review reassesses the change."
-        )
-    lines.append(encode_risk_assessment(assessment))
-    return lines
-
-
 def render_status_review(manifest: dict, findings: list[dict], review_number: int,
                          summary: str | None = None,
                          last_verification: str | None = None,
                          risk_assessment: dict | None = None) -> str:
-    """Render the shared status-review template for standard and custom reviews."""
+    """Render the review purpose and comment table, retaining hidden resume markers."""
     pr = manifest["pr"]
     summary = summary or validate_pr_summary({}, manifest)
     lines = [
@@ -983,26 +779,18 @@ def render_status_review(manifest: dict, findings: list[dict], review_number: in
         "",
         summary,
         "",
-        "### Affected areas",
-        *affected_area_lines(manifest),
+        "Review comments for this PR, with each item’s source, current status, and linked discussion.",
         "",
-        *_risk_section(risk_assessment),
-        *([""] if risk_assessment else []),
-        f"### {compact_status_line(findings)}",
+        "### Review comments",
         "",
         *findings_table(findings),
-        "",
-        *([last_verification, ""] if last_verification else []),
-        "---",
-        "",
-        "- **Ask the bot:** Comment `/review-bot <question or request>` for an answer based on the pinned PR and review context.",
-        LEARNING_STEP,
-        "- **Re-review:** Add a new top-level PR comment containing `/review-bot re-review`.",
-        "- **Verify findings:** Add a new top-level PR comment containing `/review-bot verify`; the bot checks existing findings only.",
-        "- **Jira:** Ask for a ticket for out-of-scope work; confirmed cross-repo findings with one configured owner are tracked automatically.",
+    ]
+    if risk_assessment is not None:
+        lines.extend(["", encode_risk_assessment(risk_assessment)])
+    lines.extend([
         "",
         f"<!-- dev-review-bot:fabric-access-review:{pr['head_sha']}:{pr['base_sha']} -->",
-    ]
+    ])
     return "\n".join(lines) + "\n"
 
 
@@ -1159,23 +947,6 @@ def link_evidence(explanation: str, refs: list[dict]) -> str:
         token = f"[{ref['id']}]"
         explanation = explanation.replace(token, by_id[ref["id"]])
     return explanation
-
-
-def compact_status_line(findings: list[dict]) -> str:
-    """Summarize finding counts for the Findings heading."""
-    dispositions = [finding_disposition(item) for item in findings]
-    accepted_count = dispositions.count("Accepted")
-    rejected_count = dispositions.count("Rejected")
-    addressed_count = dispositions.count("Addressed")
-    follow_up_count = dispositions.count("Follow-up")
-    informational_count = dispositions.count("Informational")
-    superseded_count = dispositions.count("Superseded")
-    return (
-        f"Findings ({len(findings)} total; {accepted_count} accepted, "
-        f"{rejected_count} rejected, {addressed_count} addressed, "
-        f"{follow_up_count} follow-up, {informational_count} informational, "
-        f"{superseded_count} superseded)"
-    )
 
 
 def render_ledger(manifest: dict, ledger: list[dict], new_findings: list[dict],
