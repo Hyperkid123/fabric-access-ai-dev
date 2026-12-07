@@ -101,9 +101,10 @@ The per-repository settings in this file are:
   selected skills define the detailed inline layout for findings attributed to
   them and must complete for publication. Other findings use the standard
   inline layout. Both formats use the same status summary template: a short
-  PR-purpose sentence, every affected area in human-readable bullets, a
-  bullet-point risk section, a compact findings table, and commands for
-  contextual answers, re-review, and verification.
+  PR-purpose sentence and expandable cards for actionable review comments.
+  Each card identifies its source, status, original comment, explanation, and
+  closure condition. The summary contains no separate affected-area, risk,
+  verification, or command-help sections.
 - **`jira`** (optional): Its presence enables Jira follow-up for that review
   repository. Each profile identifies a target repository. A profile may also
   configure `component_id_env`; when
@@ -151,21 +152,22 @@ entries are added for them.
 Write comments for developers working on this project: direct, technically
 precise, and easy to scan. Use short sentences and standard terminology. This
 applies to status comments, inline findings, context questions, and answer
-follow-ups. The status comment has a short description of what the PR changes,
-human-readable affected-area bullets, a bullet-point Change risk section, and
-a Findings heading with counts and a compact table. The table lists code-review
-findings and every non-empty participant comment from the PR conversation,
-inline review threads, and submitted review bodies (excluding this bot's own
-output and operational commands). Its `Source` column names
-the review bot, human commenter, or other reviewer such as CodeRabbit or
-Platex. New and edited comments receive stable `C#` IDs and dispositions;
-accepted suggestions remain open until `/review-bot verify` confirms they are
-addressed. The Status column uses `Accepted`, `Rejected`, `Addressed`,
-`Follow-up`, `Informational`, or `Superseded` for an edited comment version.
-Rejected, informational, and superseded entries stay in the ledger and table
-so IDs are not reused, but do not get inline threads. It ends with contextual-answer,
-learning-extraction, re-review, and verification commands.
-Detailed scenarios, evidence, and fixes belong in the inline comments.
+follow-ups. The status comment has a short description of what the PR changes
+and expandable cards for actionable review comments from the review bot,
+humans, and other reviewers such as CodeRabbit and Fullsend. Each card shows a
+stable `F#` or `C#` ID, colored status badge, source avatar and name, short
+claim, and source link. Expansion explains what the comment says, when it
+applies, why it matters, the suggested fix, and what closes it. The only
+user-facing statuses are `Pending`, `Accepted`, `Addressed`, and `Rejected`.
+`Accepted` and `Rejected` require an explicit human decision in a direct reply
+to a tracked inline comment; `Addressed` requires verifier-confirmed code
+evidence. Every other actionable comment remains `Pending`. A model's
+classification of a comment as rejected is not a human rejection; informational
+and superseded items are retained for ID stability but are not shown as
+actionable comments. Accepted suggestions remain open until `/review-bot verify`
+confirms their fix. Addressed and human-rejected inline threads are resolved
+only after the status update is published. The status summary does not include
+separate affected-area, risk, verification, or command-help sections.
 
 Every confirmed finding and action-required feedback comment that describes
 behavior includes a realistic sequence of steps that reproduces it, the
@@ -371,7 +373,7 @@ flowchart TD
     Detector --> Publish
     Verify --> Evidence["review_evidence.py<br/>AI cost: $0"]
     Evidence --> Publish["7. Python publishers<br/>AI cost: $0"]
-    Publish --> GitHub["GitHub PR summary + inline comments<br/>affected-area bullets + risk label"]
+    Publish --> GitHub["GitHub PR summary + inline comments<br/>expandable review-comment cards"]
     Publish --> Approval["dev-bot-review-approved<br/>empty or fully addressed ledger"]
     Publish --> Memory
     GitHub -.->|next cycle restores ledger| Prior
@@ -582,19 +584,22 @@ gate publishes code findings anchored to the PR diff and source-linked
 participant-comment rows with stable `C#` IDs. Finding IDs (`F1`, `F2`, …) and
 comment IDs (`C1`, `C2`, …) remain stable across later review updates.
 
-The user-facing output is GitHub comments: one review summary and anchored
-inline threads for confirmed findings, plus a row for each participant review
-comment other than this bot's own operational comments. The summary has a short description of
-the PR, grouped affected-area bullets with nested subareas, a bullet-point
-Change risk section, a compact findings table with inline-thread links, and
-prompts for contextual answers, re-review, or verification. The affected-area
-list describes the work by subsystem and does not show changed-file counts. The
-table uses short, single-
-word headers (`ID`, `Status`, `Source`, `Finding`) and nonbreaking code-styled
-IDs and status values so narrow rendered columns do not split them across
-lines. The `Status` values are `Accepted`, `Rejected`, `Addressed`,
-`Follow-up`, and `Informational`; cross-repository follow-ups are routed to
-their configured Jira owner. `Source` identifies the original commenter.
+The user-facing output is one GitHub review summary with expandable cards for
+actionable review comments and anchored inline threads for confirmed findings.
+Each card shows a stable ID, colored status badge, source avatar/name, short
+claim, and a link to the original discussion. Expansion explains the comment,
+when it applies, why it matters, the suggested fix, relevant verification or
+human-decision evidence, and its closure condition. The only visible statuses
+are `Pending`, `Accepted`, `Addressed`, and `Rejected`. `Accepted` and
+`Rejected` require a verified human's explicit direct reply to a tracked
+inline comment. `Addressed` requires a verifier-confirmed fix with pinned code
+evidence. The model's `rejected`, `informational`, and `follow-up`
+classifications never become user-facing statuses; actionable comments remain
+`Pending` unless a human decision or verified fix changes that state.
+Informational and superseded items are retained in the ledger but omitted
+from the actionable comment list. `Source` identifies the original commenter
+such as Rehor, CodeRabbit, Fullsend, another GitHub bot, or a human. Cross-
+repository follow-ups continue to route to their configured Jira owner.
 A comment beginning with `/review-bot` in
 the PR conversation, an inline thread, or a submitted review body asks the agent
 to answer using a manifest pinned to the current PR revision. When available,

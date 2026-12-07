@@ -52,10 +52,11 @@ def gh_items(endpoint: str) -> list[dict]:
     return [item for page in pages for item in page if isinstance(item, dict)]
 
 
-def participant_comments(repo: str, pr_number: int) -> list[dict]:
+def participant_comments(repo: str, pr_number: int, actor: dict | None = None) -> list[dict]:
     """Collect every non-empty PR comment/review body except this bot's own output."""
-    actor = gh_json("user").get("login")
-    if not isinstance(actor, str) or not actor.strip():
+    actor = actor or gh_json("user")
+    actor_login = actor.get("login") if isinstance(actor, dict) else None
+    if not isinstance(actor_login, str) or not actor_login.strip():
         raise ContextError("Could not identify the authenticated GitHub reviewer")
 
     sources = (
@@ -72,7 +73,7 @@ def participant_comments(repo: str, pr_number: int) -> list[dict]:
             ident = item.get("id")
             created_at = item.get(time_field)
             if (type(ident) is not int or ident < 1 or not isinstance(login, str)
-                    or login.casefold() == actor.casefold()
+                    or login.casefold() == actor_login.casefold()
                     or not isinstance(body, str) or not body.strip()
                     or not isinstance(created_at, str)):
                 continue
@@ -83,10 +84,12 @@ def participant_comments(repo: str, pr_number: int) -> list[dict]:
             if re.match(r"^\s*Review bot:\s*(?:yes|no)\b", body, re.IGNORECASE):
                 continue
             normalized_login = login.removesuffix("[bot]").replace("-", " ").replace("_", " ")
-            if normalized_login.casefold() == "coderabbitai":
+            if login.casefold() == "coderabbitai[bot]":
                 source_name = "CodeRabbit"
-            elif normalized_login.casefold() == "platex":
-                source_name = "Platex"
+            elif login.casefold() == "platex-rehor-bot":
+                source_name = "Rehor"
+            elif login.casefold() == "fullsend-ai-review[bot]":
+                source_name = "Fullsend AI Review"
             elif isinstance(author, dict) and author.get("type") == "Bot":
                 source_name = " ".join(part.capitalize() for part in normalized_login.split()) or "Bot"
             else:
@@ -109,6 +112,9 @@ def participant_comments(repo: str, pr_number: int) -> list[dict]:
                 "created_at": created_at,
                 "updated_at": item.get("updated_at", created_at),
             }
+            avatar_url = author.get("avatar_url") if isinstance(author, dict) else None
+            if isinstance(avatar_url, str) and avatar_url.startswith("https://avatars.githubusercontent.com/"):
+                entry["avatar_url"] = avatar_url
             for key in ("path", "line", "original_line", "in_reply_to_id", "state"):
                 if key in item:
                     entry[key] = item[key]
@@ -296,7 +302,8 @@ def build(repo_key: str, pr_number: int, expected_head: str, expected_base: str,
     ]))
     if pr.get("headRefOid") != expected_head or pr.get("baseRefOid") != expected_base:
         raise ContextError("PR head or base changed since preflight; retry on the next cycle")
-    external_comments = (participant_comments(target, pr_number)
+    actor = gh_json("user")
+    external_comments = (participant_comments(target, pr_number, actor)
                          if not verification_only or include_participant_comments else [])
     # The consolidated PR diff uses current-head line numbers; --patch emits
     # individual commits whose line numbers can shift before the final head.
@@ -361,6 +368,11 @@ def build(repo_key: str, pr_number: int, expected_head: str, expected_base: str,
         "docs": doc_results,
         "format": context.get("format", "standard"),
         "format_skills": context.get("skills", []) if context.get("format") == "custom" else [],
+        "review_bot": {
+            "login": actor.get("login"),
+            "avatar_url": (actor.get("avatar_url") if isinstance(actor.get("avatar_url"), str)
+                           and actor["avatar_url"].startswith("https://avatars.githubusercontent.com/") else None),
+        },
         "participant_comments": external_comments,
     }
     if status_review_id is not None:

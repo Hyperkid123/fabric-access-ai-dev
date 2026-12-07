@@ -93,12 +93,15 @@ def main() -> None:
         ledger = json.loads(args.ledger.read_text())
         if not isinstance(ledger, list) or any(not isinstance(item, dict) for item in ledger):
             parser.error("--ledger must contain a JSON array of findings")
-        # Rejected findings appear in the status table but never have inline threads.
+        # Verifier-refuted candidates have no public thread. A human-rejected
+        # finding does: retain its link while the resolver closes that thread.
         link_ids.update(
             item["id"] for item in ledger
             if isinstance(item.get("id"), str)
             and re.fullmatch(r"F[1-9]\d*", item["id"])
-            and item.get("status") != "rejected"
+            and (item.get("status") != "rejected"
+                 or (isinstance(item.get("human_decision"), dict)
+                     and item["human_decision"].get("status") == "rejected"))
         )
     if any(not isinstance(ident, str) or not re.fullmatch(r"F[1-9]\d*", ident) for ident in link_ids):
         parser.error("Finding links need IDs in the F1, F2, ... format")

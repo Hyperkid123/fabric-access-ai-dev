@@ -81,12 +81,68 @@ def _reference(value: object, field: str) -> dict:
     return result
 
 
+def _avatar_url(value: object, field: str) -> str:
+    url = _text(value, field)
+    if not url.startswith("https://avatars.githubusercontent.com/"):
+        raise LedgerError(f"{field} must be a GitHub avatar URL")
+    return url
+
+
+def _human_decision(value: object, field: str) -> dict | None:
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        raise LedgerError(f"{field} must be an object")
+    status = value.get("status")
+    if status not in {"accepted", "rejected"}:
+        raise LedgerError(f"{field}.status must be accepted or rejected")
+    author_type = value.get("author_type")
+    if author_type != "User":
+        raise LedgerError(f"{field}.author_type must be User")
+    author = _text(value.get("author"), f"{field}.author")
+    url = _text(value.get("url"), f"{field}.url")
+    if not url.startswith("https://github.com/"):
+        raise LedgerError(f"{field}.url must be a GitHub URL")
+    comment_key = _text(value.get("comment_key"), f"{field}.comment_key")
+    if not re.fullmatch(r"review-comment:[1-9]\d*", comment_key):
+        raise LedgerError(f"{field}.comment_key must refer to an inline review comment")
+    updated_at = _text(value.get("updated_at"), f"{field}.updated_at")
+    summary = _text(value.get("summary"), f"{field}.summary")
+    result = {
+        "status": status,
+        "author_type": author_type,
+        "author": author,
+        "url": url,
+        "comment_key": comment_key,
+        "updated_at": updated_at,
+        "summary": summary,
+    }
+    if value.get("avatar_url") is not None:
+        result["avatar_url"] = _avatar_url(value["avatar_url"], f"{field}.avatar_url")
+    return result
+
+
+def _status_evidence(value: object, field: str) -> dict | None:
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        raise LedgerError(f"{field} must be an object")
+    refs = value.get("refs")
+    if not isinstance(refs, list):
+        raise LedgerError(f"{field}.refs must be an array")
+    result = {
+        "explanation": _text(value.get("explanation"), f"{field}.explanation"),
+        "refs": [_reference(ref, f"{field}.refs[{index}]") for index, ref in enumerate(refs)],
+    }
+    return result
+
+
 def public_ledger(ledger: object) -> list[dict]:
     """Keep only resume data already represented in public review comments.
 
-    Raw source lines and status-evidence prose are omitted. Rejected entries
-    retain their verifier reason because it appears in the public status table.
-    Addressed and rejected entries become tombstones so IDs are never reused.
+    Raw source lines and unpublished verifier analysis are omitted. Closed
+    comments retain the explanation and evidence needed by their expandable
+    public status card; verifier-refuted candidates remain ID-only tombstones.
     """
     if not isinstance(ledger, list):
         raise LedgerError("Ledger must be an array")
@@ -122,6 +178,12 @@ def public_ledger(ledger: object) -> list[dict]:
         category = entry.get("category")
         if isinstance(category, str) and category.strip():
             public["category"] = category.strip()
+        decision = _human_decision(entry.get("human_decision"), f"{field}.human_decision")
+        if decision is not None:
+            public["human_decision"] = decision
+        status_evidence = _status_evidence(entry.get("status_evidence"), f"{field}.status_evidence")
+        if status_evidence is not None:
+            public["status_evidence"] = status_evidence
         for key in ("first_flagged_sha", "last_checked_sha"):
             if key in entry:
                 public[key] = _sha(entry[key], f"{field}.{key}")
@@ -149,19 +211,30 @@ def public_ledger(ledger: object) -> list[dict]:
                 "claim": claim,
                 "disposition": disposition,
             })
+            author_type = entry.get("source_author_type")
+            if author_type is not None:
+                if author_type not in {"User", "Bot"}:
+                    raise LedgerError(f"{field}.source_author_type must be User or Bot")
+                public["source_author_type"] = author_type
+            if entry.get("source_avatar_url") is not None:
+                public["source_avatar_url"] = _avatar_url(
+                    entry["source_avatar_url"], f"{field}.source_avatar_url"
+                )
             if entry.get("status_note"):
                 public["status_note"] = _text(entry["status_note"], f"{field}.status_note")
             ensure_public_content(json.dumps(public, ensure_ascii=False), f"Ledger feedback {ident}")
             output.append(public)
             continue
-        if status == "rejected":
-            note = _text(entry.get("status_note"), f"{field}.status_note")
-            public["status_note"] = note
-
-        ensure_public_content(json.dumps(public, ensure_ascii=False), f"Ledger finding {ident}")
-        if status in {"addressed", "rejected"}:
+        human_rejection = (status == "rejected" and isinstance(decision, dict)
+                           and decision.get("status") == "rejected")
+        legacy_addressed = status == "addressed" and not isinstance(entry.get("claim"), str)
+        if status == "rejected" and not human_rejection or legacy_addressed:
+            ensure_public_content(json.dumps(public, ensure_ascii=False), f"Ledger finding {ident}")
             output.append(public)
             continue
+
+        if status == "rejected":
+            public["status_note"] = _text(entry.get("status_note"), f"{field}.status_note")
 
         location = entry.get("location")
         if not isinstance(location, dict):
