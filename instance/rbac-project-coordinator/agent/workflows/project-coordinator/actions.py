@@ -21,6 +21,7 @@ sys.path.insert(0, str(Path.cwd() / "presets" / "shared" / "preflight"))
 from jira_mcp import jira_call, jira_cleanup  # noqa: E402
 from coordinator_helpers import (  # noqa: E402
     AGENT_READY_LABEL,
+    COORDINATOR_ROLE_PREFIX,
     COORD_STATES,
     HUMAN_READY_LABEL,
     JQL_VALUE_RE,
@@ -61,23 +62,27 @@ STATES = COORD_STATES
 ISSUE_KEY_RE = re.compile(r"^[A-Z][A-Z0-9]+-\d+$")
 LABEL_RE = re.compile(r"^[A-Za-z0-9:_-]+$")
 SETUP_PROPOSAL_RE = re.compile(r"```(?:[A-Za-z0-9_-]+)?\s*(.*?)\s*```", re.DOTALL)
-SETUP_APPROVAL_RE = re.compile(r"approv(?:e|ed)", re.IGNORECASE)
-CREATE_SELECTOR_RE = re.compile(
-    r"COORDINATOR:\s*/coord\s+create\s+(plan|phase:\d{2}|P-\d+(?:,P-\d+)*)",
+APPROVAL_RE = re.compile(
+    r"(?:approve(?:[ \t]+(all|D[1-9][0-9]*(?:[ \t]*,[ \t]*D[1-9][0-9]*)*))?|approved)",
     re.IGNORECASE,
 )
+LEGACY_SETUP_APPROVAL_RE = re.compile(r"I(?:[ \t]+have)?[ \t]+approv(?:e|ed)\b[^?]*", re.IGNORECASE)
+CREATE_SELECTOR_RE = re.compile(
+    r"/coord[ \t]+create[ \t]+(plan|phase:\d{2}|P-\d+(?:,P-\d+)*)",
+    re.IGNORECASE,
+)
+COMPLETE_RE = re.compile(r"/coord[ \t]+complete(?:[ \t]+project)?", re.IGNORECASE)
 TICKET_PROPOSALS_RE = re.compile(
     r"```coordinator-ticket-proposals\s*(.*?)\s*```", re.IGNORECASE | re.DOTALL,
 )
 COMMAND_HELP_FOOTER = """---
 **Actions:**
-- `COORDINATOR: approve all` — approve every change in the latest planner diff.
-- `COORDINATOR: approve D1,D2` — approve selected diff lines; approvals accumulate against the current plan.
-- `PLANNER: /coord plan` — draft or refresh the technical plan from project documentation and selected repository context. Add optional focus after the command.
-- `COORDINATOR: /coord status` — request a fresh project status.
-- `COORDINATOR: /coord complete` — after verification, move the Epic and control ticket to Release Pending.
-
-Start every control-ticket request with `PLANNER:` or `COORDINATOR:` on its first line."""
+- `/coord plan` — draft or refresh the technical plan. Add an optional focus after the command.
+- `answer Q-1: <answer>` — record an answer to a planner question. Then run `/coord plan` to incorporate it.
+- `/coord status` — request fresh project status. You can also ask about progress, blockers, or next steps in plain language.
+- `approve all` or `approve D1,D2` — approve the full planner diff or selected changes. Approvals accumulate against the current plan.
+- `/coord create plan`, `/coord create phase:01`, or `/coord create P-1,P-2` — create tickets from an applicable Coordinator proposal.
+- `/coord complete` — after verification, move the parent and control ticket to Release Pending."""
 
 
 def require_config() -> tuple[str, str, str]:
@@ -386,6 +391,25 @@ def remove_ticket_from_epic(ticket_key: str, expected_parent: str) -> bool:
     return True
 
 
+def coordinator_request_line(body: str) -> str:
+    lines = body.strip().splitlines()
+    first = lines[0].strip() if lines else ""
+    if first.casefold().startswith(COORDINATOR_ROLE_PREFIX.casefold()):
+        return first[len(COORDINATOR_ROLE_PREFIX):].strip()
+    return first
+
+
+def is_plan_feedback(comment: dict) -> bool:
+    """Keep informational questions from superseding a pending Jira write."""
+    if not is_coordination_feedback(comment):
+        return False
+    body = comment_body(comment)
+    first = coordinator_request_line(body)
+    return body.lstrip().casefold().startswith(COORDINATOR_ROLE_PREFIX.casefold()) or any(
+        pattern.fullmatch(first) for pattern in (APPROVAL_RE, CREATE_SELECTOR_RE, COMPLETE_RE)
+    )
+
+
 def approved_diff_selection(control: dict, approval_comment_id: str, planner_plan: dict) -> tuple[set[str], set[str]]:
     """Accumulate line approvals made after the current planner package."""
     items = comments(control)
@@ -404,14 +428,10 @@ def approved_diff_selection(control: dict, approval_comment_id: str, planner_pla
         if isinstance(item, dict) and re.fullmatch(r"D[1-9][0-9]*", str(item.get("id") or ""))
     }
     approvals = set()
-    approval_re = re.compile(r"^COORDINATOR:\s*approve(?:\s+(all|D[1-9][0-9]*(?:,D[1-9][0-9]*)*))?\s*$", re.IGNORECASE)
     for item in items[plan_positions[0] + 1:approval_positions[0] + 1]:
         if not is_coordination_feedback(item):
             continue
-        lines = comment_body(item).strip().splitlines()
-        if not lines:
-            continue
-        match = approval_re.fullmatch(lines[0].strip())
+        match = APPROVAL_RE.fullmatch(coordinator_request_line(comment_body(item)))
         if not match:
             continue
         selection = match[1]
@@ -460,7 +480,7 @@ def set_state(
         comment_id = str(request.get("request_comment_id") or "")
         if not comment_id:
             raise ValueError("Completion requires an explicit control comment ID")
-        request_comment(control, comment_id, r"^\s*COORDINATOR:\s*/coord\s+complete(?:\s+project)?\s*$")
+        request_comment(control, comment_id, COMPLETE_RE, single_line=True)
         children, assessment = fresh_assessment(control, config)
         if assessment["gaps"] or any(not is_complete(child) for child in children):
             raise ValueError("In-scope implementation tickets are not all complete")
@@ -785,9 +805,11 @@ def label_review_prs(request: dict, config: tuple[str, str, str]) -> dict:
 def request_comment(
     control: dict,
     comment_id: str,
-    command_pattern: str,
+    command_pattern: re.Pattern,
     *,
     requirement: str = "the required authorization",
+    legacy_approval: bool = False,
+    single_line: bool = False,
 ) -> dict:
     matches = [item for item in comments(control) if str(item.get("id") or "") == comment_id]
     if len(matches) != 1:
@@ -797,8 +819,16 @@ def request_comment(
     if is_own_comment(item):
         raise ValueError("Coordinator-authored comments cannot authorize actions")
     if not is_coordination_feedback(item):
-        raise ValueError("Coordinator actions require a first-line COORDINATOR: comment")
-    if not re.search(command_pattern, body, re.IGNORECASE):
+        raise ValueError("Coordinator actions require a comment from a Jira user")
+    first = coordinator_request_line(body)
+    matches_legacy_approval = (
+        legacy_approval
+        and body.lstrip().casefold().startswith(COORDINATOR_ROLE_PREFIX.casefold())
+        and LEGACY_SETUP_APPROVAL_RE.fullmatch(first)
+    )
+    if (single_line and len(body.strip().splitlines()) != 1) or (
+        not command_pattern.fullmatch(first) and not matches_legacy_approval
+    ):
         raise ValueError(f"User comment does not contain {requirement}")
     return item
 
@@ -820,13 +850,14 @@ def setup_proposal(
     approved_comment = request_comment(
         control,
         approval_comment_id,
-        SETUP_APPROVAL_RE.pattern,
-        requirement="approval wording (`approve` or `approved`)",
+        APPROVAL_RE,
+        requirement="an explicit approval (for example, `approve all`)",
+        legacy_approval=True,
     )
     if str(approved_comment.get("id") or "") != approval_comment_id:
         raise ValueError("Setup approval comment changed during validation")
     if any(
-        is_coordination_feedback(item)
+        is_plan_feedback(item)
         for item in items[approval_index + 1:]
     ):
         raise ValueError("A newer user comment exists after this setup request; process the latest comment")
@@ -843,7 +874,7 @@ def setup_proposal(
         if not match:
             continue
         if any(
-            is_coordination_feedback(comment)
+            is_plan_feedback(comment)
             for comment in items[proposal_index + 1:approval_index]
         ):
             raise ValueError("Setup proposal is stale; refresh it after the latest user feedback")
@@ -917,7 +948,7 @@ def approve_setup(request: dict, config: tuple[str, str, str]) -> dict:
         proposal = setup_proposal(control, comment_id, request.get("proposal"))
         direct_plan_approval = False
     else:
-        request_comment(control, comment_id, SETUP_APPROVAL_RE.pattern)
+        request_comment(control, comment_id, APPROVAL_RE, legacy_approval=True)
         proposal = {}
         direct_plan_approval = True
 
@@ -1277,20 +1308,19 @@ def create_selection(control: dict, request_comment_id: str, config: tuple[str, 
     command = request_comment(
         control,
         request_comment_id,
-        r"^\s*COORDINATOR:\s*/coord\s+create\b",
+        CREATE_SELECTOR_RE,
         requirement="an explicit user request with a ticket creation selection",
     )
     request_index = next(
         index for index, item in enumerate(items)
         if str(item.get("id") or "") == request_comment_id
     )
-    first_line = comment_body(command).strip().splitlines()[0].strip()
-    match = CREATE_SELECTOR_RE.fullmatch(first_line)
+    match = CREATE_SELECTOR_RE.fullmatch(coordinator_request_line(comment_body(command)))
     if not match:
-        raise ValueError("Use `COORDINATOR: /coord create plan`, `phase:NN`, or comma-separated P-IDs")
+        raise ValueError("Use `/coord create plan`, `/coord create phase:NN`, or comma-separated P-IDs")
     selector = match[1].casefold()
     if any(
-        is_coordination_feedback(item) or planner_focus(item) is not None
+        is_plan_feedback(item) or planner_focus(item) is not None
         for item in items[request_index + 1:]
     ):
         raise ValueError("A newer coordinator request exists; process the latest comment")
@@ -1319,7 +1349,7 @@ def create_selection(control: dict, request_comment_id: str, config: tuple[str, 
             return [], proposal_ids[0], request_comment_id, True
         raise ValueError("No structured ticket proposal list exists before this request")
     if any(
-        is_coordination_feedback(item) or planner_focus(item) is not None
+        is_plan_feedback(item) or planner_focus(item) is not None
         for item in items[source_index + 1:request_index]
     ):
         raise ValueError("Ticket proposals are stale after intervening user feedback or a planner refresh request")
@@ -1550,11 +1580,10 @@ def create_ticket(request: dict, config: tuple[str, str, str]) -> dict:
     command = request_comment(
         control,
         comment_id,
-        r"^\s*COORDINATOR:\s*/coord\s+create\b",
+        CREATE_SELECTOR_RE,
         requirement="an explicit user request with a ticket creation selection",
     )
-    first_line = comment_body(command).strip().splitlines()[0].strip()
-    match = CREATE_SELECTOR_RE.fullmatch(first_line)
+    match = CREATE_SELECTOR_RE.fullmatch(coordinator_request_line(comment_body(command)))
     if not match or not re.fullmatch(r"P-\d+", match[1], re.IGNORECASE):
         raise ValueError("create-ticket accepts one P-ID; use create-tickets for a plan, phase, or batch")
     result = create_tickets(request, config)

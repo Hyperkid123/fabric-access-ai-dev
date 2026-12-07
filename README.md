@@ -142,13 +142,13 @@ uses `BOT_JIRA_PROJECT` / `FABRIC_JIRA_PROJECT`.
 4. Request a plan on the control ticket:
 
    ~~~text
-   PLANNER: /coord plan
+   /coord plan
    ~~~
 
    The scheduled scan first maps the existing tickets to repositories using
    review-context.yaml and the available ticket evidence. It lists known
    mappings on the control ticket and asks for any missing ones. Add requested
-   repository labels to the Epic and answer with a new `PLANNER: /coord plan`
+   repository labels to the Epic and answer with a new `/coord plan`
    comment. Tickets needing clarification receive `dev-bot-needs-info`.
    After the mapping is resolved, the planner publishes Questions, a Coverage
    matrix, and an individually identified Diff, in that order.
@@ -156,13 +156,13 @@ uses `BOT_JIRA_PROJECT` / `FABRIC_JIRA_PROJECT`.
    current diff with:
 
    ~~~text
-   COORDINATOR: approve all
+   approve all
    ~~~
 
    or approve selected diff IDs:
 
    ~~~text
-   COORDINATOR: approve D1,D2
+   approve D1,D2
    ~~~
 
    Selected approvals accumulate; the coordinator applies changes only after
@@ -177,11 +177,15 @@ uses `BOT_JIRA_PROJECT` / `FABRIC_JIRA_PROJECT`.
    completion:
 
    ~~~text
-   COORDINATOR: /coord complete
+   /coord complete
    ~~~
 
    The coordinator transitions the Epic and control ticket to Release Pending.
    It does not close either issue automatically.
+
+Ask plain language questions on the control ticket, for example
+`What’s blocking phase 01?` or `What can you do?`. The Coordinator replies with
+an explanation and available commands. Use `/coord status` for a fresh status.
 
 Definition of Ready means the ticket has a clear goal and boundaries,
 observable done criteria, about one PR of work, known touched modules, and

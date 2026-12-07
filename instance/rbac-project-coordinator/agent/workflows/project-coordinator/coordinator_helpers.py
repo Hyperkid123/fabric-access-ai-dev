@@ -75,8 +75,8 @@ JQL_VALUE_RE = re.compile(r"^[A-Za-z0-9:_-]+$")
 COMPLETE_STATUSES = frozenset({"done", "closed", "resolved", "release pending"})
 START_STATUSES = frozenset({"new", "backlog", "refinement", "to do"})
 UNASSIGNED_MARKERS = frozenset({"", "unassigned", "unassigned user"})
-PLANNER_COMMAND = re.compile(r"PLANNER:[ \t]*/coord[ \t]+plan(?:[ \t]+(.+))?", re.IGNORECASE)
-PLANNER_ANSWER = re.compile(r"PLANNER:[ \t]+answer[ \t]+(Q-[1-9][0-9]*):[ \t]*(.+)", re.IGNORECASE)
+PLANNER_COMMAND = re.compile(r"(?:PLANNER:[ \t]*)?/coord[ \t]+plan(?:[ \t]+(.+))?", re.IGNORECASE)
+PLANNER_ANSWER = re.compile(r"(?:PLANNER:[ \t]*)?answer[ \t]+(Q-[1-9][0-9]*):[ \t]*(.+)", re.IGNORECASE)
 PLANNER_HEADING = "PLANNER: Planner update - Technical plan"
 PLANNER_RECEIPT = "Planner request comment:"
 COORD_STATES = frozenset(
@@ -353,7 +353,7 @@ def is_own_comment(comment: dict) -> bool:
 
 
 def planner_focus(comment: dict) -> str | None:
-    """Only a first-line PLANNER route can request a technical plan."""
+    """Read a first-line /coord plan request and its optional focus."""
     if not jira_author_id(comment) or is_bot_authored(comment):
         return None
     lines = comment_body(comment).strip().splitlines()
@@ -367,7 +367,7 @@ def planner_focus(comment: dict) -> str | None:
 
 def planner_question_answer(comment: dict) -> dict | None:
     """Read one explicitly linked answer to a question from the prior plan."""
-    if is_own_comment(comment):
+    if not jira_author_id(comment) or is_bot_authored(comment):
         return None
     lines = comment_body(comment).strip().splitlines()
     if not lines:
@@ -407,9 +407,12 @@ def planner_coordination(comment: dict) -> dict | None:
 
 
 def is_coordination_feedback(comment: dict) -> bool:
-    lines = comment_body(comment).strip().splitlines()
-    routed_to_coordinator = bool(lines and lines[0].strip().casefold().startswith(COORDINATOR_ROLE_PREFIX.casefold()))
-    return bool(routed_to_coordinator and jira_author_id(comment) and not is_bot_authored(comment))
+    return bool(
+        jira_author_id(comment)
+        and comment_body(comment).strip()
+        and not is_bot_authored(comment)
+        and planner_focus(comment) is None
+    )
 
 
 def plan_application_marker(comment_id: str, plan_digest: str) -> str:

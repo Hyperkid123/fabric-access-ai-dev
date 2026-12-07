@@ -1,6 +1,6 @@
 # Jira project planner workflow
 
-The planner responds to `PLANNER: /coord plan` on the coordinator control
+The planner responds to `/coord plan` on the coordinator control
 ticket. Use its direct parent's description as the project brief and the
 command's optional focus to guide the plan. The planner is the only persona
 that drafts or refreshes the technical plan. It produces a versioned,
@@ -49,7 +49,7 @@ plan.
 
    If its status is `needs_input`, stop. The control comment lists known
    mappings and asks the human to specify unknown ones and add missing Epic
-   `repo:` labels. The next `PLANNER: /coord plan` request carries those
+   `repo:` labels. The next `/coord plan` request carries those
    answers. The coordinator syncs `dev-bot-needs-info` on affected tickets.
 3. Once all repositories are identified, give the subagent the manifest and
    `repository-review.yaml`. Ask it to return one YAML mapping for
@@ -144,8 +144,8 @@ unanswered questions is not executable. The coordinator applies
 revised plan resolves them.
 
 To answer a published question, add a comment whose first line follows
-`PLANNER: answer Q-1: <answer>`, replacing the ID with the published question
-ID. Then request a new plan with `PLANNER: /coord plan`. The planner receives
+`answer Q-1: <answer>`, replacing the ID with the published question
+ID. Then request a new plan with `/coord plan`. The planner receives
 the answer comment ID and text in its manifest. Do not rely on an unlinked
 comment or on “incorporate my answer” as a reference.
 5. Publish using the same script:

@@ -329,11 +329,11 @@ def publish_repository_review(manifest_path: Path, review_path: Path) -> dict:
         if any(item.get("repository") is None for item in review["tickets"]):
             body += (
                 "\nSpecify the repository for each unresolved ticket in a new control-ticket comment, "
-                "for example `PLANNER: /coord plan RHCLOUD-123=rbac-config`. "
+                "for example `/coord plan RHCLOUD-123=rbac-config`. "
                 "Choose a configured repository or add it to the repository configuration first.\n"
             )
         if missing_labels:
-            body += "\nAdd these repository labels to the Epic so its source context can be loaded: " + ", ".join(missing_labels) + ". Then post `PLANNER: /coord plan` on the control ticket.\n"
+            body += "\nAdd these repository labels to the Epic so its source context can be loaded: " + ", ".join(missing_labels) + ". Then post `/coord plan` on the control ticket.\n"
         body += f"\n{PLANNER_RECEIPT} {manifest['comment_id']}"
     else:
         body += "\nRepository mapping is complete; the planner will continue with the plan."
@@ -434,7 +434,7 @@ def publish(manifest_path: Path) -> dict:
         else:
             missing = "No readable project documentation or repository context was available; see the context gaps below."
         body = f"PLANNER: Planner update - Context required for {parent}\n\n{missing}\n"
-        body += "The planner did not create a technical plan. Add project documentation to the control ticket or resolve the listed context gaps, then post `PLANNER: /coord plan` again."
+        body += "The planner did not create a technical plan. Add project documentation to the control ticket or resolve the listed context gaps, then post `/coord plan` again."
     else:
         body = f"PLANNER: Planner update - Technical plan for {parent}\n\n{plan_body}\n"
     if warnings:
@@ -442,8 +442,8 @@ def publish(manifest_path: Path) -> dict:
     if manifest.get("context_available"):
         body += (
             "### Possible next steps\n"
-            "- Answer blocking questions and request `PLANNER: /coord plan` to publish the revised plan.\n"
-            "- Approve all proposed changes with `COORDINATOR: approve all`, or approve selected diff IDs with `COORDINATOR: approve D1,D2`.\n"
+            "- Answer blocking questions with `answer Q-1: <answer>`, then request `/coord plan` to publish the revised plan.\n"
+            "- Approve all proposed changes with `approve all`, or approve selected diff IDs with `approve D1,D2`.\n"
             "- The coordinator writes approved changes to Jira and dispatches unblocked agent tickets.\n\n"
         )
     body += f"\n{COMMAND_HELP_FOOTER}\n\n{PLANNER_RECEIPT} {comment_id}"

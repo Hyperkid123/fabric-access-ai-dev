@@ -11,15 +11,15 @@ DAG through repository Rehor bots or existing human owners.
    be an Epic or another supported parent issue. Label the parent with one or
    more repository keys, for example `repo:insights-rbac` and `repo:rbac-config`.
    Keys come from the [review repository list](../../rbac-config-review/agent/project-repos.json).
-2. Post `PLANNER: /coord plan` on the existing coordinator control ticket.
+2. Post `/coord plan` on the existing coordinator control ticket.
    Add optional focus after the command on the same first line, for example
-   `PLANNER: /coord plan Focus on rollout and rollback`.
+   `/coord plan Focus on rollout and rollback`.
 3. Wait for the scheduled scan. The planner first maps each existing same-Team
    ticket to a repository using [review-context.yaml](../../rbac-config-review/agent/review-context.yaml),
    ticket evidence, and any supplied answers. The control ticket lists known
    mappings and asks for missing or ambiguous ones. For missing source context,
    add the requested `repo:` labels to the Epic. Answer on the control ticket
-   with a new `PLANNER: /coord plan RHCLOUD-123=rbac-config` comment. Affected
+   with a new `/coord plan RHCLOUD-123=rbac-config` comment. Affected
    tickets receive `dev-bot-needs-info` until the revised review resolves them.
 4. Once the repository mapping is complete, the planner reads the selected
    repository context and declared project documentation. It publishes an
@@ -66,18 +66,20 @@ that touch the same module. It returns errors to the planner before any human
 sees the package. The planner may revise the draft three times after its
 initial attempt; repeated failure is escalated with the errors.
 
-The human can answer questions and request a new plan:
+Post an answer to the published question ID, then request a new plan:
 
 ```text
-PLANNER: /coord plan Incorporate my answers; keep AC-3 out of scope
+answer Q-1: Keep AC-3 out of scope for this release.
 ```
+
+Post `/coord plan` as a separate comment to incorporate the answer.
 
 Once questions are resolved, approve the full diff or selected lines on the
 control ticket:
 
 ```text
-COORDINATOR: approve all
-COORDINATOR: approve D1,D2
+approve all
+approve D1,D2
 ```
 
 Approvals accumulate against the latest plan version. The writer waits until
