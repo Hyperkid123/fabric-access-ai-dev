@@ -31,7 +31,9 @@ def normalize_touched_path(value: object) -> str:
     return normalized
 
 
-def touched_resources(ticket: dict, errors: list[str]) -> tuple[list[str], list[dict]]:
+def touched_resources(
+    ticket: dict, errors: list[str], *, allow_unknown: bool = False,
+) -> tuple[list[str], list[dict]]:
     """Read symbolic modules and typed paths while preserving legacy plans."""
     ticket_id = str(ticket.get("id") or "ticket")
     modules = ticket.get("touched_modules", [])
@@ -60,7 +62,7 @@ def touched_resources(ticket: dict, errors: list[str]) -> tuple[list[str], list[
             continue
         paths.append({"path": path, "scope": scope})
 
-    if not modules and not paths:
+    if not modules and not paths and not allow_unknown:
         errors.append(f"{ticket_id} needs known touched_modules or touched_paths")
     return modules, paths
 
@@ -102,9 +104,13 @@ def validate_plan(plan: dict, manifest: dict) -> list[str]:
     if not str(plan.get("technical_design") or "").strip():
         errors.append("technical_design is required")
 
+    context_available = manifest.get("context_available", True)
     criteria = plan.get("criteria")
-    if not isinstance(criteria, list) or not criteria:
-        errors.append("criteria must be a non-empty list")
+    if not isinstance(criteria, list) or (context_available and not criteria):
+        errors.append("criteria must be a non-empty list when context is available")
+        criteria = []
+    elif not context_available and criteria:
+        errors.append("a context-free plan must not invent acceptance criteria")
         criteria = []
     criterion_ids: set[str] = set()
     for criterion in criteria:
@@ -124,9 +130,21 @@ def validate_plan(plan: dict, manifest: dict) -> list[str]:
         if criterion.get("status", "open") == "dropped" and not criterion.get("dropped_by_human"):
             errors.append(f"{cid} can be dropped only after an explicit human decision")
 
+    question_entries = plan.get("questions")
+    question_entries = question_entries if isinstance(question_entries, list) else []
+    question_ticket_ids = {
+        ticket_id
+        for question in question_entries
+        if isinstance(question, dict)
+        for ticket_id in (question.get("ticket_ids") if isinstance(question.get("ticket_ids"), list) else [])
+        if isinstance(ticket_id, str)
+    }
     tickets = plan.get("tickets")
     if not isinstance(tickets, list):
         errors.append("tickets must be a list")
+        tickets = []
+    if not context_available and tickets:
+        errors.append("a context-free plan must be question-only and contain no tickets")
         tickets = []
     existing = {str(item.get("key")) for item in manifest.get("implementation_tickets", [])}
     tickets_by_id: dict[str, dict] = {}
@@ -163,15 +181,6 @@ def validate_plan(plan: dict, manifest: dict) -> list[str]:
             "touched_modules_known",
             "dependencies_known",
         }
-        if not isinstance(readiness, dict) or not readiness_checks.issubset(readiness):
-            errors.append(f"{ticket_id or 'ticket'} needs all Definition of Ready checks")
-        elif any(
-            readiness.get(check) is not True
-            for check in readiness_checks
-            if not (ticket.get("action") == "split" and check == "one_pr_scope")
-        ):
-            errors.append(f"{ticket_id} fails Definition of Ready; refine it or split it before publication")
-        resources_by_ticket[ticket_id] = touched_resources(ticket, errors)
         routing = ticket.get("routing")
         if (not isinstance(routing, dict) or not isinstance(routing.get("lane"), str)
                 or routing.get("lane") not in {"agent", "human"}):
@@ -179,10 +188,28 @@ def validate_plan(plan: dict, manifest: dict) -> list[str]:
             routing = {}
         if routing.get("lane") == "human" and not str(routing.get("reason") or "").strip():
             errors.append(f"{ticket_id} human routing needs a reason")
+        question_blocked_human = (
+            ticket_id in question_ticket_ids and routing.get("lane") == "human"
+        )
+        if not isinstance(readiness, dict) or not readiness_checks.issubset(readiness):
+            errors.append(f"{ticket_id or 'ticket'} needs all Definition of Ready checks")
+        elif any(not isinstance(readiness.get(check), bool) for check in readiness_checks):
+            errors.append(f"{ticket_id} Definition of Ready checks must be booleans")
+        elif any(
+            readiness.get(check) is not True
+            for check in readiness_checks
+            if not (ticket.get("action") == "split" and check == "one_pr_scope")
+        ) and not question_blocked_human:
+            errors.append(f"{ticket_id} fails Definition of Ready; refine it or split it before publication")
+        resources_by_ticket[ticket_id] = touched_resources(
+            ticket, errors, allow_unknown=question_blocked_human,
+        )
         if action == "split" and routing.get("lane") != "human":
             errors.append(f"{ticket_id} is a split parent and must remain human-owned until its child work is complete")
         repository = routing.get("repository")
-        if (not isinstance(repository, str)
+        if repository is None and question_blocked_human:
+            pass
+        elif (not isinstance(repository, str)
                 or repository not in set(manifest.get("available_repositories", []))):
             errors.append(f"{ticket_id} routing needs a configured repository")
         existing_ticket = next((item for item in manifest.get("implementation_tickets", []) if item.get("key") == ticket_id), None)
@@ -267,6 +294,8 @@ def validate_plan(plan: dict, manifest: dict) -> list[str]:
             errors.append("question ticket_ids must be a list")
         elif any(not isinstance(ticket_id, str) or ticket_id not in tickets_by_id for ticket_id in references):
             errors.append("question references an unknown ticket")
+    if not context_available and not question_ids:
+        errors.append("a context-free plan must include at least one blocking question")
 
     answers = {
         str(item.get("question_id")): item

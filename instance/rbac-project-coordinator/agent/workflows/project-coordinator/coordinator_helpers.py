@@ -429,7 +429,13 @@ def planner_receipt(comment: dict) -> str | None:
     if not is_bot_authored(comment):
         return None
     lines = comment_body(comment).strip().splitlines()
-    if not lines or not lines[0].lstrip("#").strip().casefold().startswith("planner: planner update -"):
+    if not lines:
+        return None
+    heading = lines[0].lstrip("#").strip().casefold()
+    if (
+        not heading.startswith("planner: planner update -")
+        or heading.startswith("planner: planner update - context required")
+    ):
         return None
     marker = re.fullmatch(rf"{re.escape(PLANNER_RECEIPT)} ([1-9][0-9]*)", lines[-1].strip())
     return marker[1] if marker else None

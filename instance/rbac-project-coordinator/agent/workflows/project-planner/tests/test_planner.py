@@ -352,8 +352,11 @@ def test_build_to_publish_continuity(planner, coordinator, jira, monkeypatch, tm
 
 def test_legacy_build_to_publish_context_gap(planner, coordinator, jira, monkeypatch, tmp_path):
     store, _ = jira
-    # No repo labels and no declarations: the real build reports missing context.
+    # No Jira brief, same-Team tickets, repo labels, or declarations yields a
+    # question-only draft rather than stopping the planner.
     store["RHCLOUD-100"]["fields"]["labels"] = []
+    store["RHCLOUD-100"]["fields"]["description"] = ""
+    store.pop("RHCLOUD-102")
     monkeypatch.setenv("BOT_PLANNER_DOCS_BASE_URL", "https://gitlab.example.com/team/docs/")
     builder = importlib.import_module("build_planner_context")
 
@@ -364,12 +367,30 @@ def test_legacy_build_to_publish_context_gap(planner, coordinator, jira, monkeyp
     )
     assert built["status"] == "context_missing"
     manifest_path = Path(built["manifest"])
+    manifest = json.loads(manifest_path.read_text())
+    plan = {
+        "schema_version": 1,
+        "plan_version": manifest["plan_version"],
+        "epic_key": manifest["parent"]["key"],
+        "input_snapshot_hash": manifest["ticket_snapshot_hash"],
+        "project_goal": "Clarify the requested outcome before implementation.",
+        "technical_design": "No implementation design is proposed until scope and repository are known.",
+        "criteria": [],
+        "tickets": [],
+        "questions": [{"id": "Q-1", "question": "What outcome and acceptance criteria should this project deliver?", "ticket_ids": []}],
+        "assumptions": [],
+        "diff": [],
+    }
+    manifest_path.with_name("plan.v1.yaml").write_text(json.dumps(plan))
 
     posted = []
     monkeypatch.setattr(planner, "call", lambda tool, args: posted.append(args) or {"id": "901"})
+    monkeypatch.setattr(planner, "require_repository_review", lambda *_args: None)
     result = planner.publish(manifest_path)
     assert result["status"] == "published"
-    assert "Context required for RHCLOUD-100" in posted[0]["comment"]
+    assert "Technical plan for RHCLOUD-100" in posted[0]["comment"]
+    assert "Questions (blocking)" in posted[0]["comment"]
+    assert "Context required" not in posted[0]["comment"]
     assert f"{coordinator.PLANNER_RECEIPT} 504" in posted[0]["comment"]
 
 

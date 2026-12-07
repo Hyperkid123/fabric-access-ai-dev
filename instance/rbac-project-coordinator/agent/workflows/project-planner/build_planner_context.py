@@ -360,9 +360,34 @@ def build_context(
     project_docs, project_warnings = read_project_docs(request, directory, load_jira_document)
     repos, review_docs, repo_warnings = review_sources(request["parent"]["repo_labels"], directory)
     warnings = [*request["warnings"], *project_warnings, *repo_warnings]
-    context_available = bool(project_docs or repos or review_docs)
+    parent = request.get("parent") or {}
+    tickets = request.get("implementation_tickets") or []
+    answers = request.get("answers") or []
+    jira_brief_available = bool(str(parent.get("description") or "").strip())
+    jira_tickets_available = bool(tickets)
+    answer_context_available = bool(answers)
+    jira_context_available = jira_brief_available or jira_tickets_available or answer_context_available
+    external_context_available = bool(project_docs or repos or review_docs)
+    context_available = jira_context_available or external_context_available
     if not context_available:
-        warnings.append("No project documentation or selected repository context was available; no technical plan will be drafted.")
+        warnings.append(
+            "No parent brief, existing same-Team tickets, human answers, project documentation, "
+            "or selected repository context was available. Draft a question-led minimal plan; "
+            "do not invent implementation scope."
+        )
+    elif jira_context_available and not external_context_available:
+        available = []
+        if jira_brief_available:
+            available.append("the parent description")
+        if jira_tickets_available:
+            available.append(f"{len(tickets)} existing same-Team ticket(s)")
+        if answer_context_available:
+            available.append(f"{len(answers)} human answer(s)")
+        warnings.append(
+            "No external repository or project documentation context was loaded. Draft the "
+            f"minimum plan supported by {', '.join(available)} and turn unresolved scope or "
+            "repository choices into blocking questions."
+        )
     manifest = {
         "control_key": request["control_key"],
         "comment_id": request["comment_id"],

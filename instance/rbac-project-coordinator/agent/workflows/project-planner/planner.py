@@ -328,13 +328,11 @@ def publish_repository_review(manifest_path: Path, review_path: Path) -> dict:
     if unresolved:
         if any(item.get("repository") is None for item in review["tickets"]):
             body += (
-                "\nSpecify the repository for each unresolved ticket in a new control-ticket comment, "
-                "for example `/coord plan RHCLOUD-123=rbac-config`. "
-                "Choose a configured repository or add it to the repository configuration first.\n"
+                "\nSome ticket repositories remain unknown. The planner will still draft a plan, "
+                "keep those tickets human-routed, and include repository ownership as a blocking question.\n"
             )
         if missing_labels:
-            body += "\nAdd these repository labels to the Epic so its source context can be loaded: " + ", ".join(missing_labels) + ". Then post `/coord plan` on the control ticket.\n"
-        body += f"\n{PLANNER_RECEIPT} {manifest['comment_id']}"
+            body += "\nThese known repositories are not selected on the Epic: " + ", ".join(missing_labels) + ". The plan will continue with Jira evidence and ask for the missing repository context.\n"
     else:
         body += "\nRepository mapping is complete; the planner will continue with the plan."
     result = call("jira_add_comment", {"issue_key": manifest["control_key"], "comment": body})
@@ -356,62 +354,90 @@ def require_repository_review(manifest: dict, plan: dict | None) -> None:
     errors = validate_review(review, manifest)
     if errors:
         raise ValueError("Repository review invalid: " + "; ".join(errors))
-    if review.get("needs_info") or any(item.get("repository") is None for item in review["tickets"]):
-        raise ValueError("Resolve all repository questions before publishing the plan")
     if plan is None:
         return
     mappings = {item["ticket_id"]: item["repository"] for item in review["tickets"]}
+    selected = set(manifest.get("parent", {}).get("repo_labels") or [])
+    unresolved = {
+        ticket_id for ticket_id, repository in mappings.items()
+        if repository is None or f"repo:{repository}" not in selected
+    }
+    needs_info = review.get("needs_info", [])
+    if not isinstance(needs_info, list) or any(not isinstance(item, str) for item in needs_info):
+        raise ValueError("Repository review needs_info must be a list of ticket keys")
+    if set(needs_info) != unresolved:
+        raise ValueError("Repository review needs_info does not match its ticket mappings")
+    plan_questions = plan.get("questions") if isinstance(plan.get("questions"), list) else []
+    question_tickets = {
+        ticket_id
+        for question in plan_questions
+        if isinstance(question, dict)
+        for ticket_id in (question.get("ticket_ids") if isinstance(question.get("ticket_ids"), list) else [])
+        if isinstance(ticket_id, str)
+    }
+    plan_tickets = {
+        ticket.get("id"): ticket for ticket in plan.get("tickets", [])
+        if isinstance(ticket, dict)
+    }
+    for ticket_id, repository in mappings.items():
+        ticket = plan_tickets.get(ticket_id)
+        if not ticket:
+            raise ValueError(f"Plan omits repository-reviewed ticket {ticket_id}")
+        routing = ticket.get("routing") or {}
+        if repository is not None and routing.get("repository") != repository:
+            raise ValueError(f"{ticket_id} repository differs from the published repository review; request a new plan")
+        if ticket_id in unresolved and (
+            routing.get("lane") != "human" or ticket_id not in question_tickets
+        ):
+            raise ValueError(f"{ticket_id} has unresolved repository context and needs a human-routed blocking question")
     for ticket in plan.get("tickets", []):
         if not isinstance(ticket, dict) or ticket.get("action") == "remove_from_epic":
             continue
         key = ticket.get("id")
-        if key in mappings and (ticket.get("routing") or {}).get("repository") != mappings[key]:
-            raise ValueError(f"{key} repository differs from the published repository review; request a new plan")
+        if key in mappings and mappings[key] is None and (ticket.get("routing") or {}).get("repository") is not None:
+            raise ValueError(f"{key} has no confirmed repository and must leave routing.repository unset")
 
 
 def publish(manifest_path: Path) -> dict:
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    plan_data = None
-    if manifest.get("context_available"):
-        plan_path = manifest_path.parent / f"plan.v{manifest.get('plan_version')}.yaml"
-        if not plan_path.is_file():
-            raise ValueError(f"save the versioned draft as {plan_path.name} beside the manifest")
-        plan_text = plan_path.read_text(encoding="utf-8")
-        if not plan_text.strip() or len(plan_text) > 24_000:
-            raise ValueError("plan.vN.yaml must contain between 1 and 24,000 characters")
-        plan_data = load_plan(plan_text)
-        errors = validate_plan(plan_data, manifest)
-        if errors:
-            raise ValueError("Plan validation failed: " + "; ".join(errors))
-        plan_body = render_approval_sections(plan_data)
-        current_keys = {item["key"] for item in manifest.get("implementation_tickets", [])}
-        plan_keys = {str(item.get("id") or "") for item in plan_data.get("tickets", [])}
-        assignments = compatibility_assignments(plan_data, plan_keys)
-        plan_body += "```planner-coordination\n" + json.dumps({
-            "input_snapshot_hash": manifest.get("ticket_snapshot_hash"),
-            "input_ticket_snapshot": manifest.get("ticket_snapshot", {}),
-            "ticket_assignments": {
-                key: {
-                    "phase": assignments[key]["phase"],
-                    "repository": assignments[key]["repository"],
-                    "lane": assignments[key]["lane"],
-                    "dependencies": item.get("dependencies", []),
-                    "criterion_ids": item.get("criterion_ids", []),
-                    "definition_of_done": item.get("definition_of_done", []),
-                    "touched_modules": item.get("touched_modules", []),
-                    "touched_paths": item.get("touched_paths", []),
-                }
-                for item in plan_data.get("tickets", [])
-                for key in [str(item.get("id") or "")]
-                if key in assignments
-            },
-            "plan_version": plan_data.get("plan_version"),
-            "diff": plan_data.get("diff", []),
-            "questions": plan_data.get("questions", []),
-            "question_resolutions": plan_data.get("question_resolutions", []),
-            "assumptions": plan_data.get("assumptions", []),
-            "tickets": plan_data.get("tickets", []),
-        }, sort_keys=True) + "\n```\n"
+    plan_path = manifest_path.parent / f"plan.v{manifest.get('plan_version')}.yaml"
+    if not plan_path.is_file():
+        raise ValueError(f"save the versioned draft as {plan_path.name} beside the manifest")
+    plan_text = plan_path.read_text(encoding="utf-8")
+    if not plan_text.strip() or len(plan_text) > 24_000:
+        raise ValueError("plan.vN.yaml must contain between 1 and 24,000 characters")
+    plan_data = load_plan(plan_text)
+    errors = validate_plan(plan_data, manifest)
+    if errors:
+        raise ValueError("Plan validation failed: " + "; ".join(errors))
+    plan_body = render_approval_sections(plan_data)
+    plan_keys = {str(item.get("id") or "") for item in plan_data.get("tickets", [])}
+    assignments = compatibility_assignments(plan_data, plan_keys)
+    plan_body += "```planner-coordination\n" + json.dumps({
+        "input_snapshot_hash": manifest.get("ticket_snapshot_hash"),
+        "input_ticket_snapshot": manifest.get("ticket_snapshot", {}),
+        "ticket_assignments": {
+            key: {
+                "phase": assignments[key]["phase"],
+                "repository": assignments[key]["repository"],
+                "lane": assignments[key]["lane"],
+                "dependencies": item.get("dependencies", []),
+                "criterion_ids": item.get("criterion_ids", []),
+                "definition_of_done": item.get("definition_of_done", []),
+                "touched_modules": item.get("touched_modules", []),
+                "touched_paths": item.get("touched_paths", []),
+            }
+            for item in plan_data.get("tickets", [])
+            for key in [str(item.get("id") or "")]
+            if key in assignments
+        },
+        "plan_version": plan_data.get("plan_version"),
+        "diff": plan_data.get("diff", []),
+        "questions": plan_data.get("questions", []),
+        "question_resolutions": plan_data.get("question_resolutions", []),
+        "assumptions": plan_data.get("assumptions", []),
+        "tickets": plan_data.get("tickets", []),
+    }, sort_keys=True) + "\n```\n"
     control_key, comment_id = manifest["control_key"], manifest["comment_id"]
     manifest_parent = manifest.get("parent")
     expected_parent = manifest.get("parent_key")
@@ -420,32 +446,24 @@ def publish(manifest_path: Path) -> dict:
     request = current_request(control_key, comment_id, expected_parent)
     if manifest["request_id"] != request["request_id"]:
         raise RuntimeError(f"{control_key}: the planner inputs changed after the plan was drafted")
-    if plan_data is not None:
-        require_repository_review(manifest, plan_data)
+    require_repository_review(manifest, plan_data)
     warnings = manifest["warnings"]
     parent = request["parent"]["key"]
-    if not manifest.get("context_available"):
-        control = request.get("control") or {}
-        has_declarations = bool(
-            re.search(r"(?im)^\s*project documentation\s*:", control.get("description") or "")
-        )
-        if not control.get("repo_labels") and not has_declarations:
-            missing = "No repo: labels are set on the parent and no Project documentation is declared on the control ticket."
-        else:
-            missing = "No readable project documentation or repository context was available; see the context gaps below."
-        body = f"PLANNER: Planner update - Context required for {parent}\n\n{missing}\n"
-        body += "The planner did not create a technical plan. Add project documentation to the control ticket or resolve the listed context gaps, then post `/coord plan` again."
-    else:
-        body = f"PLANNER: Planner update - Technical plan for {parent}\n\n{plan_body}\n"
+    body = f"PLANNER: Planner update - Technical plan for {parent}\n\n{plan_body}\n"
     if warnings:
         body += "**Context gaps**\n\n" + "".join(f"- {warning}\n" for warning in warnings) + "\n"
-    if manifest.get("context_available"):
+    body += "### Possible next steps\n"
+    if plan_data.get("questions"):
+        body += "- Answer blocking questions with `answer Q-1: <answer>`, then request `/coord plan` to publish the revised plan.\n"
+    if plan_data.get("diff"):
         body += (
-            "### Possible next steps\n"
-            "- Answer blocking questions with `answer Q-1: <answer>`, then request `/coord plan` to publish the revised plan.\n"
-            "- Approve all proposed changes with `approve all`, or approve selected diff IDs with `approve D1,D2`.\n"
-            "- The coordinator writes approved changes to Jira and dispatches unblocked agent tickets.\n\n"
+            "- After all blocking questions are resolved, approve all proposed changes with `approve all`, "
+            "or approve selected diff IDs with `approve D1,D2`.\n"
+            "- The coordinator applies approved changes and dispatches unblocked agent tickets.\n"
         )
+    elif not plan_data.get("questions"):
+        body += "- No Jira changes are proposed; provide project scope and request `/coord plan` again.\n"
+    body += "\n"
     body += f"\n{COMMAND_HELP_FOOTER}\n\n{PLANNER_RECEIPT} {comment_id}"
     comment = call("jira_add_comment", {"issue_key": control_key, "comment": body})
     return {"status": "published", "control_key": control_key, "comment_id": comment.get("id"), "warnings": warnings}
