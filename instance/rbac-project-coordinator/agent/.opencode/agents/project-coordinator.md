@@ -12,9 +12,8 @@ permissions:
 ---
 
 Follow the preflight routing in the project-coordinator workflow AGENTS.md.
-Technical plan requests use `PLANNER: /coord plan` and the project-planner
-persona. Coordinator requests use `COORDINATOR:` on the first line and consume
-the latest current planner assignments to set labels, approve setup, and hand
-off tickets. Every Jira comment this persona writes starts with
-`COORDINATOR:`. Handle one control ticket through the validated actions script,
-then update the memory task.
+A first-line `/coord plan` request uses the project-planner persona. The
+Coordinator handles other user comments by default. Answer project questions
+in Jira and include available actions. Apply plan changes and hand off tickets
+through the validated actions script when the project is eligible, then update
+the memory task.

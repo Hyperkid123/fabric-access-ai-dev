@@ -86,7 +86,7 @@ def jira(planner, coordinator, monkeypatch, tmp_path):
     control = make_issue("RHCLOUD-101", parent="RHCLOUD-100", labels=[CONTROL_LABEL])
     control["fields"]["comment"] = {"comments": [
         {"id": "503", "body": "COORDINATOR: earlier status update"},
-        {"id": "504", "author": {"account_id": "human"}, "body": "PLANNER: /coord plan Focus on rollout"},
+        {"id": "504", "author": {"account_id": "human"}, "body": "/coord plan Focus on rollout"},
     ]}
     parent = make_issue("RHCLOUD-100", labels=["repo:rbac-config"], team=None, description="Parent project brief")
     child = make_issue("RHCLOUD-102", parent="RHCLOUD-100", labels=["phase:01"])

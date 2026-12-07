@@ -12,7 +12,7 @@ flowchart LR
 The initial repository review uses `review-context.yaml` and Jira ticket
 evidence. The control ticket lists known mappings and asks the human to
 specify missing ones. Add any requested `repo:` labels to the Epic and answer
-on the control ticket with a new `PLANNER: /coord plan` comment. Affected
+on the control ticket with a new `/coord plan` comment. Affected
 tickets receive `dev-bot-needs-info` until a revised review resolves them.
 
 The planner then checks each ticket's Definition of Ready: a clear goal,

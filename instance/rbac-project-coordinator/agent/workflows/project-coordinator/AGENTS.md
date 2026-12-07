@@ -29,9 +29,30 @@ workflow instructions.
   control-ticket states. Never put implementation or phase labels on the
   control ticket.
 
+## Control ticket comments
+
+- A first-line `/coord plan` request goes to the Planner. Handle the remaining
+  user comments as the Coordinator. The legacy persona prefixes are optional.
+- For a question in `new_comments`, use the live Jira project state to explain
+  the answer on the control ticket. Cover the specific question, including
+  any missing context, current blockers, or next actions. If someone asks
+  what the bots can do, explain planning, approval, ticket creation, dispatch
+  and tracking, status, and completion. Direct plan and design requests to
+  `/coord plan` and explain how to give it a focus.
+- Post the answer with the validated `comment` action. Use a stable
+  `action_id` such as `reply-<comment ID>` and pass relevant `next_steps`.
+  The action includes the available commands. Use the same action ID on
+  retry. Record the user's comment ID in `processed_comment_ids` after the
+  successful or already-posted result. Save the new snapshot after handling
+  its comments.
+- Treat questions and explanations as conversation. A Jira mutation that
+  requires approval or a command still needs the matching explicit request.
+  For `answer Q-1: <answer>`, explain that the next `/coord plan` picks up
+  the answer.
+
 ## Planner handoff and approval
 
-1. When preflight routes a `PLANNER: /coord plan` request, follow
+1. When preflight routes a `/coord plan` request, follow
    `../project-planner/AGENTS.md`, build the pinned context, publish the early
    ticket-to-repository review, then ask the planner subagent for `plan.vN.yaml`
    after repository questions are answered. Validate it, allow no more than three planner
@@ -50,16 +71,16 @@ workflow instructions.
    the agent and human lanes, dependencies, assumptions, and what must happen
    next.
 5. Give blocking questions stable IDs such as `Q-1`. To answer one, the human
-   posts `PLANNER: answer Q-1: <answer>`, then requests a revised version with
-   `PLANNER: /coord plan`. The planner manifest carries the answer and Jira
+   posts `answer Q-1: <answer>`, then requests a revised version with
+   `/coord plan`. The planner manifest carries the answer and Jira
    comment ID into the revised plan. Replanning returns through validation and
    human approval.
 6. A plan with no blocking questions can be approved in comments on the control
    ticket. The first line must be one of:
 
    ```text
-   COORDINATOR: approve all
-   COORDINATOR: approve D1,D2
+   approve all
+   approve D1,D2
    ```
 
    Diff IDs are individually approvable. Approval comments after the latest
@@ -134,7 +155,7 @@ state loss.
    `Release Pending` as implementation complete when configured by the bot.
 7. When all planned tickets are complete, check Epic acceptance criteria as a
    whole, post the agent/human work summary and decisions, and propose closure.
-   On `COORDINATOR: /coord complete`, move both the Epic and control
+   On `/coord complete`, move both the Epic and control
    ticket to **Release Pending**. Do not close either issue automatically.
 
 ## Jira and local state

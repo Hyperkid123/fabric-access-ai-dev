@@ -329,9 +329,13 @@ def test_approval_applies_refinement_from_original_snapshot_and_resumes(jira_sto
     add_planner_comment(control, [ticket], {
         ticket_key: {"phase": "phase:01", "repository": "rbac-config", "lane": "agent"},
     }, diff=[{"id": "D1", "ticket_id": ticket_key, "operation": "refine"}], tickets=[planned])
-    approval = {"id": "500", "author": {"account_id": "reviewer"}, "body": "COORDINATOR: approve all"}
+    approval = {"id": "500", "author": {"account_id": "reviewer"}, "body": "How do I approve all changes?"}
     control["fields"]["comment"]["comments"].append(approval)
     request = {"control_key": control["key"], "request_comment_id": "500"}
+    with pytest.raises(ValueError, match="required authorization"):
+        actions.approve_setup(request, CONFIG)
+    assert not writes
+    approval["body"] = "approve all"
     set_labels = actions.set_labels
     with monkeypatch.context() as patch:
         def unavailable(*_):
@@ -407,7 +411,10 @@ def test_normal_ticket_creation_requires_explicit_named_proposal(jira_store):
         actions.create_ticket(request, CONFIG)
     assert not any(name == "jira_create_issue" for name, _ in writes)
 
-    control["fields"]["comment"]["comments"][-1]["body"] = "COORDINATOR: /coord create P-1"
+    control["fields"]["comment"]["comments"][-1]["body"] = "/coord create P-1"
+    control["fields"]["comment"]["comments"].append(
+        {"id": "503", "author": {"account_id": "reviewer"}, "body": "How does this link to the rest of the plan?"}
+    )
     created = actions.create_ticket(request, CONFIG)
     assert created["ticket_key"] == "RHCLOUD-105"
     assert set(store["RHCLOUD-105"]["fields"]["labels"]) == {"phase:01", "dev-bot-agent-ready", "plan-ticket:P-1"}
@@ -439,6 +446,10 @@ def test_coordinator_comment_appends_dynamic_next_steps_footer(jira_store):
     assert "### Possible next steps" in comment
     assert "- Confirm the insights-rbac repo choice." in comment
     assert "- Add the missing assignee before handoff." in comment
+    assert "`/coord plan`" in comment
+    assert "`approve all`" in comment
+    assert "`/coord status`" in comment
+    assert "`/coord complete`" in comment
 
 
 def test_coordinator_comment_requires_footer_suggestions(jira_store):
