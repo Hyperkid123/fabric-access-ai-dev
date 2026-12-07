@@ -100,17 +100,23 @@ def test_first_cycle_ledger_has_no_carried_entries(tmp_path):
     assert "fabric-access-review:" + "a" * 40 + ":" + "b" * 40 in body
 
 
-def test_verification_status_records_time_head_and_each_request(tmp_path):
+def test_status_review_omits_verification_messages(tmp_path):
     manifest = snapshot(tmp_path)
     verified_at = datetime(2026, 11, 12, 13, 3, 55, tzinfo=timezone.utc)
     line = evidence.verification_status_line(manifest, [101, 102], verified_at)
     body = evidence.render_ledger(manifest, [], [], update_count=1,
                                   summary="This PR updates permissions.", last_verification=line)
-    assert body.startswith("## Review 2\n\nThis PR updates permissions.")
-    assert "**Last verification:** 2026-11-12 13:03:55 UTC" in body
-    assert f"/commit/{'a' * 40}" in body
-    assert "#issuecomment-101" in body
-    assert "#issuecomment-102" in body
+    assert body.startswith(
+        "## Review 2\n\nThis PR updates permissions.\n\n"
+        "Review comments for this PR, with each item’s source, current status, and linked discussion."
+    )
+    assert "**Last verification:**" not in body
+    assert f"/commit/{'a' * 40}" not in body
+    assert "#issuecomment-101" not in body
+    assert "#issuecomment-102" not in body
+    assert "Affected areas" not in body
+    assert "Change risk" not in body
+    assert "/review-bot" not in body
     with pytest.raises(evidence.EvidenceError, match="unique positive"):
         evidence.verification_status_line(manifest, [101, 101], verified_at)
 

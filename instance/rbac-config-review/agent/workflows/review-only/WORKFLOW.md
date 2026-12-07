@@ -9,22 +9,20 @@ cycle. It can add `dev-bot-review-approved` as a workflow label after the
 verified ledger has no open findings; it does not submit an `APPROVE` review.
 It also
 posts one idempotent inline thread per actionable finding, using the same
-finding ID in the summary and inline comment. The summary has a one-sentence
-purpose statement, grouped human-readable affected areas with nested subareas,
-revision-specific Change risk section written as bullets, and a compact
-`ID | Status | Source | Finding` table. The Source column identifies the
-review bot, human commenters, or other review bots such as CodeRabbit and
-Platex. Severity, dimensions, and inline-thread links share the Finding cell.
-Comment feedback rows link to their original GitHub comment; accepted or
-follow-up comments remain in the ledger for `/review-bot verify`, and edited
-comment versions remain as `Superseded` rows. Keep IDs and status values
-nonbreaking so narrow rendered columns do not split them across lines; keep
-all four headers on one line.
-Scenario steps and their expected and actual results, evidence, and fixes stay
-in the inline comments. The summary ends
-with contextual-answer, learning-extraction, re-review, and verification commands. Its hidden
-versioned ledger payload is restored from GitHub at the start of later cycles,
-so review history does not depend on an instance-local file surviving.
+finding ID in the summary and inline comment. The status comment contains a
+one-sentence PR purpose, a short description of the page, and a compact
+`ID | Status | Source | Finding` table. The table contains review comments only:
+the review bot's findings and evaluated human or other-bot comments such as
+CodeRabbit and Platex. It retains accepted, rejected, addressed, follow-up,
+informational, and superseded entries. The Source column identifies who raised
+each comment; severity, dimensions, and discussion links share the Finding
+cell. It omits affected-area, risk, verification, and command-help sections.
+Scenario steps, expected and actual results, evidence, and fixes stay in inline
+comments. Keep IDs and status values nonbreaking so narrow rendered columns do
+not split them across lines; keep all four headers on one line. Hidden
+versioned ledger, risk, and revision markers are restored from GitHub at the
+start of later cycles, so review history does not depend on an instance-local
+file surviving.
 
 Adding the configured review label is the only event that automatically
 authorizes a full review. A changed head/base SHA or a `/review-bot re-review`
@@ -95,8 +93,7 @@ feedback.
 | Missing-context detector | `.opencode/agents/missing-context-detector.md` | **AI** (subagent) | Asks zero or more distinct material questions (one per comment, no fixed cap), then evaluates author answers against pinned context |
 | Explanation quality | `skills/explanatory-answer/SKILL.md` | **AI** (review-runner) | General guidance for direct answers, causal reasoning, evidence, and requested Mermaid diagrams; this workflow maps it to finding fields |
 | Verifier | `.opencode/agents/review-verifier.md` | **AI** (subagent) | Independently challenges proposed code findings and every new or edited human or bot comment disposition using pinned sources |
-| Evidence gate | `review_evidence.py` | Script | Rejects findings without pinned locations/references; caps code findings at seven; requires a disposition and independent verdict for every new or edited participant comment; renders the source-aware status template |
-| Affected-area summary | `review_evidence.py` | Script | Adds concise bullets derived from pinned changed paths to each status review |
+| Evidence gate | `review_evidence.py` | Script | Rejects findings without pinned locations/references; caps code findings at seven; requires a disposition and independent verdict for every new or edited participant comment; renders a short description and source-aware review-comments table |
 | Risk label publisher | `review_risk_label.py` | Script | Rechecks PR SHAs, applies exactly one risk label, and removes conflicting risk labels |
 | Verified approval label | `review_approval_label.py` | Script | Clears `dev-bot-review-approved` before a new full review; synchronizes it after full review or verification only when no code finding or participant suggestion remains open |
 | Review ledger transport | Rehor `fabric-review-queue` preflight, `review_ledger.py`, `post_review.py` | Script | Embeds a public-safe ledger in the status review and restores it from GitHub before a model session |
@@ -418,10 +415,10 @@ sequenceDiagram
         V->>R: verdicts.json (confirmed/refuted/uncertain)
     end
     rect rgb(226, 227, 229)
-        R->>R: review_evidence.py → affected-area bullets + publication + inline/context comments + ledger
+        R->>R: review_evidence.py → concise review-comments status + publication + inline/context comments + ledger
     end
     R->>GH: post/update inline threads and context questions
-    R->>GH: create/update one status summary with a Findings table and inline links
+    R->>GH: create/update one status summary with the review-comments table and links
     R->>GH: synchronize dev-bot-review-approved only when ledger has no open findings
     R->>Q: task_update (status=pr_open, reviewed SHA, review_id, update_count)
 ```
@@ -496,10 +493,10 @@ those (same adversarial check as new findings) before the ledger entry closes.
 `"still_open"`/`"uncertain"` need no verdict. One re-check per currently-open
 entry is required; the merged result becomes the new `ledger.json`. The posted
 review body has a `Review N` heading, a one-sentence description of what the PR
-changes, and a Findings table with each finding's stable ID, severity,
-dimension, resolution state, and inline-thread link. Detailed explanations
-stay in the inline comments. Review numbers omit the `#` prefix so GitHub does
-not treat them as issue links.
+changes, a short explanation of the status page, and a source-aware table of
+review comments with stable IDs, status, and discussion links. Detailed
+explanations stay in inline comments or the linked source comment. Review
+numbers omit the `#` prefix so GitHub does not treat them as issue links.
 
 The hidden payload is not private data: GitHub returns HTML-comment text in
 the review body API to anyone who can access the PR. It stores only the fields
@@ -587,31 +584,17 @@ has a documentation mismatch:
 
 ## Example comments
 
-Status review template (the publisher replaces `review-comment:F1` with the
-GitHub URL of the inline thread; finding IDs use code styling to avoid wrapping):
+The publisher replaces `review-comment:F1` with the GitHub URL of the inline
+thread. Finding IDs use code styling to avoid wrapping.
 
 ```markdown
 ## Review 2
 
 This PR aligns the documented role response with the fields returned by the handler.
 
-### Affected areas
+Review comments for this PR, with each item’s source, current status, and linked discussion.
 
-- **RBAC**
-  - Management APIs and principal/group data models (`rbac/management/`)
-- **Documentation**
-  - Project guides and operational documentation (`docs/`)
-- **Tests**
-  - Management API, migration, and data-model tests (`tests/management/`)
-
-### Change risk
-
-**Risk:** `medium-risk`
-
-- The change updates a client-visible response contract.
-- Existing consumers may need to adapt.
-
-### Findings (6 total; 2 accepted, 1 rejected, 1 addressed, 1 follow-up, 1 informational)
+### Review comments
 
 | ID | Status | Source | Finding |
 |---|---|---|---|
@@ -621,13 +604,6 @@ This PR aligns the documented role response with the fields returned by the hand
 | `C2` | Informational | Human (@developer) | Asked about rollout timing — [Comment](https://github.com/owner/repo/pull/42#issuecomment-234) |
 | `F3` | Addressed | Review bot | **nit** · documentation — [Thread](review-comment:F3) |
 | `F4` | Follow-up | Review bot | **blocking** · cross-repo-dependencies — [Thread](review-comment:F4) |
-
----
-
-- **Re-review:** Add a new top-level PR comment containing `/review-bot re-review`; the bot will ask for approval before reviewing.
-- **Verify findings and comments:** Add a new top-level PR comment containing `/review-bot verify`; the bot rechecks open findings and accepted participant suggestions.
-- **Ask the bot:** Comment `/review-bot <question or request>` for an answer based on the pinned PR and review context.
-- Comment `/review-bot learning-extraction` to ask for reusable lessons from this PR.
 
 <!-- dev-review-bot:fabric-access-review:<head_sha>:<base_sha> -->
 <!-- dev-review-bot:risk-assessment:v1:<revision-bound-public-risk> -->
@@ -743,11 +719,10 @@ bot_status_update(instance_id="fabric-access-review", state="idle",
   one — there is at most one review summary per PR. The inline publisher
   upserts comments by finding ID for the current head, so retries do not
   duplicate a thread. Summary headings use `Review N` (without `#N`), followed
-  by a short PR-purpose sentence, every affected area as a readable bullet, a
-  bullet-point risk summary, and a compact Findings table. Finding IDs use
-  code styling to avoid wrapping; each row shows its status and puts severity,
-  dimensions, and any inline-comment link in one Finding cell. Inline
-  comments start with the same ID; custom formats preserve their selected
+  by a short PR-purpose sentence, a brief explanation, and a compact
+  review-comments table. Finding IDs use code styling to avoid wrapping; each
+  row shows its status and source, with severity, dimensions, and any
+  inline-comment link in one Finding cell. Inline comments start with the same ID; custom formats preserve their selected
   skill's detailed layout. GitHub may create separate review records for inline
   comments; the tracked `review_id` remains the summary review's ID. A
   `<!-- dev-review-bot:fabric-access-review:<head_sha>:<base_sha> -->`
