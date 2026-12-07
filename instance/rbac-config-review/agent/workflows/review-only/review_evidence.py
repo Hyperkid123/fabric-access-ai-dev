@@ -399,6 +399,33 @@ def expected_feedback_comments(manifest: dict, ledger: list[dict]) -> dict[str, 
     }
 
 
+def human_decision_target(comment: dict, manifest: dict, ledger: list[dict]) -> dict | None:
+    """Bind a human decision to the inline review comment it directly replies to."""
+    parent_id = comment.get("in_reply_to_id")
+    if type(parent_id) is not int or parent_id < 1:
+        return None
+    parent_key = f"review-comment:{parent_id}"
+    if any(entry.get("source_comment_key") == parent_key for entry in ledger):
+        return {"comment_key": parent_key}
+    participant_keys = {
+        item.get("comment_key") for item in manifest.get("participant_comments", [])
+        if isinstance(item, dict)
+    }
+    if parent_key in participant_keys:
+        return {"comment_key": parent_key}
+    review_context = manifest.get("review_context") or {}
+    threads = review_context.get("finding_threads", []) if isinstance(review_context, dict) else []
+    for thread_comment in threads:
+        if not isinstance(thread_comment, dict) or thread_comment.get("id") != parent_id:
+            continue
+        body = thread_comment.get("body")
+        if isinstance(body, str):
+            match = re.search(r"<!-- dev-review-bot:fabric-access-finding:(F[1-9]\d*) -->", body)
+            if match and any(entry.get("id") == match.group(1) for entry in ledger):
+                return {"finding_id": match.group(1)}
+    return None
+
+
 def validate_participant_feedback(data: object, manifest: dict, ledger: list[dict]) -> list[dict]:
     """Require an explicit disposition for each new or edited participant comment."""
     if not isinstance(data, dict) or not isinstance(data.get("participant_feedback"), list):
@@ -420,6 +447,19 @@ def validate_participant_feedback(data: object, manifest: dict, ledger: list[dic
         reason = required_text(item.get("reason"), "participant_feedback.reason")
         if len(reason) > 1200:
             raise EvidenceError("Participant feedback reason exceeds 1200 characters")
+        human_decision = item.get("human_decision")
+        decision_target = None
+        if human_decision is not None:
+            if not isinstance(human_decision, str) or human_decision not in {"accepted", "rejected"}:
+                raise EvidenceError("participant_feedback.human_decision must be accepted or rejected")
+            source_comment = expected[key]
+            author = source_comment.get("author")
+            if (source_comment.get("author_type") != "User"
+                    or not isinstance(author, str) or author.casefold().endswith("[bot]")):
+                raise EvidenceError("Only a human-authored comment can accept or reject a suggestion")
+            decision_target = human_decision_target(source_comment, manifest, ledger)
+            if decision_target is None:
+                raise EvidenceError("A human decision must reply directly to a tracked inline review comment")
         refs = []
         if disposition == "addressed":
             raw_refs = item.get("refs")
@@ -431,6 +471,8 @@ def validate_participant_feedback(data: object, manifest: dict, ledger: list[dic
         by_key[key] = {
             "comment_key": key, "disposition": disposition,
             "summary": summary, "reason": reason, "refs": refs,
+            "human_decision": human_decision,
+            "decision_target": decision_target,
         }
     if set(by_key) != set(expected):
         missing = sorted(set(expected) - set(by_key))
@@ -464,26 +506,27 @@ def classify_participant_feedback(feedback: list[dict], data: object) -> list[di
         status_note = item["reason"]
         status = {
             "accepted": "open", "addressed": "addressed",
-            "rejected": "rejected", "informational": "informational",
+            # The model's assessment is not a human rejection. Keep the source
+            # comment open until a human rejects it or code verifies it fixed.
+            "rejected": "open", "informational": "informational",
             "follow-up": "open",
         }[disposition]
         if verdict:
             if verdict["status"] == "confirmed":
                 status_note = verdict["reason"]
             elif verdict["status"] == "refuted":
-                if disposition in {"addressed", "rejected", "informational"}:
-                    status = "open"
-                    disposition = "accepted"
-                else:
-                    status = "rejected"
+                status = "open"
+                disposition = "follow-up"
                 status_note = "Independent verification did not confirm the proposed disposition: " + verdict["reason"]
             else:
                 status = "open"
-                if disposition not in {"follow-up"}:
-                    disposition = "accepted"
+                disposition = "follow-up"
                 status_note = "Independent verification was uncertain; follow-up is required: " + verdict["reason"]
+        # A verified human's explicit decision is authoritative; the verifier
+        # assesses the comment's technical disposition, not the human's intent.
+        human_decision = item.get("human_decision")
         result.append({**item, "disposition": disposition, "status": status,
-                       "status_note": status_note})
+                       "status_note": status_note, "human_decision": human_decision})
     return result
 
 
@@ -496,6 +539,28 @@ def merge_participant_feedback(ledger: list[dict], feedback: list[dict], manifes
     updated = list(ledger)
     indexes = {item.get("source_comment_key"): index for index, item in enumerate(updated)
                if isinstance(item, dict) and isinstance(item.get("source_comment_key"), str)}
+    # Human decisions expire when either the decision comment is edited/deleted
+    # or the comment it addressed changes. Legacy automated rejections become
+    # open items because only a human decision may reject participant feedback.
+    for entry in updated:
+        decision = entry.get("human_decision")
+        if isinstance(decision, dict):
+            decision_comment = comments.get(decision.get("comment_key"))
+            source_key = entry.get("source_comment_key")
+            source_comment = comments.get(source_key)
+            if (decision_comment is None
+                    or decision_comment.get("updated_at") != decision.get("updated_at")
+                    or (source_key is not None and (
+                        source_comment is None
+                        or source_comment.get("updated_at") != entry.get("source_comment_updated_at")
+                    ))):
+                if entry.get("status") == "rejected":
+                    entry["status"] = "open"
+                entry.pop("human_decision", None)
+        if (entry.get("category") == "participant_feedback"
+                and entry.get("status") == "rejected"
+                and not entry.get("human_decision")):
+            entry["status"] = "open"
     for item in feedback:
         comment = comments[item["comment_key"]]
         previous = existing.get(item["comment_key"])
@@ -512,23 +577,27 @@ def merge_participant_feedback(ledger: list[dict], feedback: list[dict], manifes
         ident = previous["id"] if previous and not edited else f"C{next_id}"
         if previous is None or edited:
             next_id += 1
+        is_decision_comment = item.get("human_decision") is not None
         entry = {
             "id": ident,
-            "status": item["status"],
+            "status": "informational" if is_decision_comment else item["status"],
             "severity": "suggestion",
             "category": "participant_feedback",
             "source_dimensions": ["participant-feedback"],
             "source": comment["source"],
             "source_author": comment["author"],
+            "source_avatar_url": comment.get("avatar_url"),
             "source_comment_key": item["comment_key"],
             "source_comment_url": comment["url"],
             "source_comment_updated_at": comment["updated_at"],
             "claim": item["summary"],
             "status_note": item["status_note"],
-            "disposition": item["disposition"],
+            "disposition": "informational" if is_decision_comment else item["disposition"],
             "first_flagged_sha": previous.get("first_flagged_sha", manifest["pr"]["head_sha"]) if previous else manifest["pr"]["head_sha"],
             "last_checked_sha": manifest["pr"]["head_sha"],
         }
+        if comment.get("author_type") in {"User", "Bot"}:
+            entry["source_author_type"] = comment["author_type"]
         if item["status"] == "addressed":
             entry["status_evidence"] = {"explanation": item["reason"], "refs": item["refs"]}
         if item["comment_key"] in indexes and not edited:
@@ -536,6 +605,35 @@ def merge_participant_feedback(ledger: list[dict], feedback: list[dict], manifes
         else:
             indexes[item["comment_key"]] = len(updated)
             updated.append(entry)
+    for item in feedback:
+        decision_status = item.get("human_decision")
+        target = item.get("decision_target")
+        if decision_status is None or not isinstance(target, dict):
+            continue
+        if "finding_id" in target:
+            target_entry = next((entry for entry in updated
+                                 if entry.get("id") == target["finding_id"]), None)
+        else:
+            target_entry = next((entry for entry in updated
+                                 if entry.get("source_comment_key") == target.get("comment_key")), None)
+        if target_entry is None or target_entry.get("status") != "open":
+            continue
+        comment = comments[item["comment_key"]]
+        decision = {
+            "status": decision_status,
+            "author_type": comment.get("author_type"),
+            "author": comment["author"],
+            "url": comment["url"],
+            "comment_key": item["comment_key"],
+            "updated_at": comment["updated_at"],
+            "summary": item["summary"],
+        }
+        if comment.get("avatar_url"):
+            decision["avatar_url"] = comment["avatar_url"]
+        target_entry["human_decision"] = decision
+        if decision_status == "rejected":
+            target_entry["status"] = "rejected"
+            target_entry["status_note"] = f"Human @{comment['author']} explicitly rejected this suggestion."
     return updated
 
 
@@ -688,64 +786,244 @@ def validate_risk_assessment(data: object, manifest: dict,
     return result
 
 
-def table_cell(value: object) -> str:
-    """Keep generated finding text on one valid Markdown table row."""
-    text = " ".join(str(value).split())
-    return text.replace("|", "&#124;") or "—"
+STATUS_BADGES = {
+    "Pending": "805B2A",
+    "Accepted": "365C82",
+    "Addressed": "3C674E",
+    "Rejected": "844D55",
+}
 
 
-def nonbreaking_table_text(value: object) -> str:
-    """Prevent narrow GitHub table cells from splitting IDs and status words."""
-    text = " ".join(str(value).split()) or "—"
-    parts = [
-        "&#124;" if character == "|" else html_escape(character, quote=False)
-        for character in text
-    ]
-    return "&#8288;".join(parts)
-
-
-def finding_disposition(item: dict) -> str:
+def finding_disposition(item: dict) -> str | None:
+    """Map internal ledger state to the four user-visible comment statuses."""
     status = str(item.get("status", "open"))
+    if status == "addressed":
+        return "Addressed"
+    if status in {"informational", "superseded"}:
+        return None
+    decision = item.get("human_decision")
+    if isinstance(decision, dict) and decision.get("status") in {"accepted", "rejected"}:
+        return str(decision["status"]).title()
+    if item.get("category") == "participant_feedback":
+        # The classifier's accepted/rejected dispositions are its own
+        # assessment, not a human approval or rejection.
+        return "Pending"
     if status == "open":
-        return "Follow-up" if (item.get("category") == "cross_repo"
-                                or item.get("disposition") == "follow-up") else "Accepted"
-    return {
-        "addressed": "Addressed",
-        "rejected": "Rejected",
-        "follow-up": "Follow-up",
-        "informational": "Informational",
-        "superseded": "Superseded",
-    }.get(status, status.replace("_", " ").title())
+        return "Pending"
+    # Verifier-refuted code candidates never became published comments.
+    return None
 
 
-def findings_table(findings: list[dict]) -> list[str]:
-    lines = [
-        "| ID | Status | Source | Finding |",
-        "|---|---|---|---|",
-    ]
-    if not findings:
-        lines.append("| — | — | — | No review comments. |")
-        return lines
-    for item in findings:
-        ident = item["id"]
-        status = str(item.get("status", "open"))
-        disposition = finding_disposition(item)
-        source = item.get("source") or "Review bot"
-        if item.get("source_comment_url"):
-            finding = f"{table_cell(item.get('claim') or 'Participant comment')} — [Comment]({item['source_comment_url']})"
-        else:
-            finding = (f"**{item.get('severity') or 'not recorded'}** · "
-                       f"{dimension_label(item)}")
-        if status == "rejected" or item.get("source_comment_url"):
-            if item.get("status_note"):
-                finding += f" — {table_cell(item['status_note'])}"
-        elif not item.get("source_comment_url"):
-            finding += f" — [Thread](review-comment:{ident})"
-        lines.append(
-            f"| <code>{nonbreaking_table_text(ident)}</code> | "
-            f"{nonbreaking_table_text(disposition)} | {table_cell(source)} | {table_cell(finding)} |"
+def _plain_text(value: object, limit: int = 1600) -> str:
+    text = " ".join(str(value or "").split())
+    if len(text) > limit:
+        text = text[:limit - 1].rstrip() + "…"
+    return text
+
+
+def _safe_avatar(value: object) -> str | None:
+    if isinstance(value, str) and value.startswith("https://avatars.githubusercontent.com/"):
+        return value
+    return None
+
+
+def _source_details(item: dict, manifest: dict) -> tuple[str, str, str | None]:
+    source = item.get("source")
+    avatar = _safe_avatar(item.get("source_avatar_url"))
+    author_type = item.get("source_author_type")
+    if not isinstance(source, str) or not source.strip():
+        reviewer = manifest.get("review_bot") or {}
+        login = reviewer.get("login") if isinstance(reviewer, dict) else None
+        source = "Review bot · Rehor" if login == "platex-rehor-bot" else "Review bot"
+        avatar = avatar or _safe_avatar(reviewer.get("avatar_url") if isinstance(reviewer, dict) else None)
+        author_type = "Bot"
+    if author_type not in {"User", "Bot"}:
+        author = item.get("source_author")
+        author_type = "User" if isinstance(source, str) and source.startswith("Human ") else (
+            "Bot" if isinstance(author, str) and author.casefold().endswith("[bot]") else "Unknown"
         )
-    return lines
+    icon = "👤" if author_type == "User" else "🤖" if author_type == "Bot" else "💬"
+    return icon, _plain_text(source, 120), avatar
+
+
+def _source_image(icon: str, avatar: str | None) -> str:
+    if avatar:
+        return (f'<img src="{html_escape(avatar, quote=True)}" width="24" height="24" '
+                f'align="absmiddle" alt=""> {icon}')
+    return icon
+
+
+def _status_badge(status: str) -> str:
+    color = STATUS_BADGES[status]
+    return (f'<img src="https://img.shields.io/badge/{status}-{color}?style=for-the-badge" '
+            f'height="22" align="absmiddle" alt="{status}">')
+
+
+def _comment_link(item: dict, manifest: dict) -> str:
+    repo, number = manifest["pr"]["repo"], manifest["pr"]["number"]
+    prefix = f"https://github.com/{repo}/pull/{number}#"
+    url = item.get("source_comment_url")
+    if isinstance(url, str) and url.startswith(prefix):
+        return f'<a href="{html_escape(url, quote=True)}">Link</a>'
+    ident = item.get("id")
+    if isinstance(ident, str) and re.fullmatch(r"F[1-9]\d*", ident):
+        return f'<a href="review-comment:{html_escape(ident, quote=True)}">Link</a>'
+    return "Link unavailable"
+
+
+def _decision_details(item: dict, manifest: dict) -> list[str]:
+    decision = item.get("human_decision")
+    if not isinstance(decision, dict):
+        return []
+    status = str(decision.get("status", "")).title()
+    author = _plain_text(decision.get("author"), 120)
+    url = decision.get("url")
+    link = ""
+    repo, number = manifest["pr"]["repo"], manifest["pr"]["number"]
+    key = decision.get("comment_key")
+    match = re.fullmatch(r"review-comment:([1-9]\d*)", key or "")
+    expected_url = (
+        f"https://github.com/{repo}/pull/{number}#discussion_r{match.group(1)}"
+        if match else None
+    )
+    if isinstance(url, str) and url == expected_url:
+        link = f' · <a href="{html_escape(url, quote=True)}">Decision comment</a>'
+    icon = _source_image("👤", _safe_avatar(decision.get("avatar_url")))
+    summary = _plain_text(decision.get("summary"))
+    text = f"Human @{author} explicitly {status.lower()} this suggestion."
+    if summary:
+        text += f" {summary}"
+    return [f"<p><strong>Human decision</strong> · {icon} {html_escape(text, quote=False)}{link}</p>"]
+
+
+def _evidence_links(value: object) -> str:
+    if not isinstance(value, list):
+        return ""
+    links = []
+    for ref in value:
+        if not isinstance(ref, dict):
+            continue
+        repo, sha = ref.get("repo"), ref.get("sha")
+        path, line = ref.get("file"), ref.get("line")
+        if (not isinstance(repo, str) or not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo)
+                or not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{40}", sha)
+                or not isinstance(path, str) or not path or ".." in path.split("/")
+                or not isinstance(line, int) or isinstance(line, bool) or line < 1):
+            continue
+        href = f"https://github.com/{repo}/blob/{sha}/{quote(path, safe='/')}#L{line}"
+        label = f"{repo}/{path}:{line}"
+        links.append(f'<a href="{html_escape(href, quote=True)}">{html_escape(label, quote=False)}</a>')
+    return ", ".join(links)
+
+
+def _close_when(item: dict, status: str) -> str:
+    if status == "Addressed":
+        return ("The review bot verified the fix against pinned code. The inline thread is resolved "
+                "after this status is published; top-level PR comments have no thread to resolve.")
+    if status == "Rejected":
+        return ("A human explicitly declined the suggestion. The bot resolves its inline review thread "
+                "after publishing this status; top-level PR comments have no thread to resolve.")
+    if status == "Accepted":
+        return ("A human approved the suggestion, but it remains open. Implement the expected change "
+                "and run `/review-bot verify`; it becomes Addressed only after the verifier confirms the fix.")
+    expected = _plain_text(item.get("expected_result"))
+    action = f"Implement the expected behavior: {expected}. " if expected else "Implement the requested change. "
+    return (action + "Then run `/review-bot verify`; the status becomes Addressed only after the verifier "
+            "confirms the fix. A human may reply directly to the original inline comment to accept it "
+            "(it stays open) or reject it (the thread is resolved).")
+
+
+def render_review_comment(item: dict, manifest: dict) -> list[str]:
+    ident = _plain_text(item.get("id"), 40)
+    status = finding_disposition(item)
+    if status is None:
+        return []
+    source_icon, source, avatar = _source_details(item, manifest)
+    source_html = _source_image(source_icon, avatar)
+    raw_claim = item.get("claim")
+    claim = _plain_text(raw_claim or "Review comment", 140)
+    summary = (
+        f"<code>{html_escape(ident, quote=False)}</code> · {_status_badge(status)} · "
+        f"{source_html} {html_escape(source, quote=False)} · "
+        f"<strong>{html_escape(claim, quote=False)}</strong> · {_comment_link(item, manifest)}"
+    )
+    parts = ["<details>", f"<summary>{summary}</summary>", "<blockquote>"]
+    if not raw_claim:
+        parts.append(
+            "<p><strong>Details</strong> · This item predates expanded summaries. "
+            "Open its linked discussion for the original comment.</p>"
+        )
+    if item.get("source_comment_url"):
+        if raw_claim:
+            parts.append(f"<p><strong>What it means</strong> · {html_escape(claim, quote=False)}</p>")
+        assessment = _plain_text(item.get("status_note"))
+        if assessment:
+            parts.append(
+                f"<p><strong>Review bot assessment</strong> · "
+                f"{html_escape(assessment, quote=False)}</p>"
+            )
+    else:
+        parts.append(
+            f"<p><strong>Review dimension</strong> · "
+            f"{html_escape(dimension_label(item), quote=False)}</p>"
+        )
+        severity = _plain_text(item.get("severity"))
+        if severity:
+            parts.append(f"<p><strong>Severity</strong> · {html_escape(severity, quote=False)}</p>")
+        assessment = _plain_text(item.get("status_note"))
+        if assessment:
+            parts.append(
+                f"<p><strong>Review bot assessment</strong> · "
+                f"{html_escape(assessment, quote=False)}</p>"
+            )
+        trigger = _plain_text(item.get("trigger"))
+        actual = _plain_text(item.get("actual_result"))
+        what = " ".join(part for part in (f"When {trigger}." if trigger else "", actual) if part)
+        if raw_claim:
+            parts.append(f"<p><strong>What the comment says</strong> · {html_escape(claim, quote=False)}</p>")
+            if what:
+                parts.append(f"<p><strong>When it happens</strong> · {html_escape(what, quote=False)}</p>")
+        elif what:
+            parts.append(f"<p><strong>When it happens</strong> · {html_escape(what, quote=False)}</p>")
+        expected = _plain_text(item.get("expected_result"))
+        if expected:
+            parts.append(f"<p><strong>Expected behavior</strong> · {html_escape(expected, quote=False)}</p>")
+        impact = _plain_text(item.get("impact"))
+        if impact:
+            parts.append(f"<p><strong>Why it matters</strong> · {html_escape(impact, quote=False)}</p>")
+        fix = _plain_text(item.get("suggested_fix"))
+        if fix:
+            parts.append(f"<p><strong>Suggested fix</strong> · {html_escape(fix, quote=False)}</p>")
+    status_evidence = item.get("status_evidence")
+    if isinstance(status_evidence, dict) and isinstance(status_evidence.get("explanation"), str):
+        parts.append(
+            f"<p><strong>Fix verification</strong> · "
+            f"{html_escape(_plain_text(status_evidence['explanation']), quote=False)}</p>"
+        )
+        evidence_links = _evidence_links(status_evidence.get("refs"))
+        if evidence_links:
+            parts.append(f"<p><strong>Verified code</strong> · {evidence_links}</p>")
+    parts.extend(_decision_details(item, manifest))
+    parts.append(f"<p><strong>Close when</strong> · {html_escape(_close_when(item, status), quote=False)}</p>")
+    parts.extend(["</blockquote>", "</details>"])
+    return parts
+
+
+def review_comment_statuses(findings: list[dict]) -> list[tuple[dict, str]]:
+    return [
+        (item, status) for item in findings
+        if (status := finding_disposition(item)) is not None
+    ]
+
+
+def review_comments(findings: list[dict], manifest: dict) -> list[str]:
+    lines = []
+    for item, _ in review_comment_statuses(findings):
+        lines.extend(render_review_comment(item, manifest))
+        lines.append("")
+    if not lines:
+        return ["No review comments."]
+    return lines[:-1]
 
 
 def verification_status_line(manifest: dict, command_ids: list[int], verified_at: datetime) -> str:
@@ -771,7 +1049,7 @@ def render_status_review(manifest: dict, findings: list[dict], review_number: in
                          summary: str | None = None,
                          last_verification: str | None = None,
                          risk_assessment: dict | None = None) -> str:
-    """Render the review purpose and comment table, retaining hidden resume markers."""
+    """Render expandable review comments, retaining hidden resume markers."""
     pr = manifest["pr"]
     summary = summary or validate_pr_summary({}, manifest)
     lines = [
@@ -779,11 +1057,23 @@ def render_status_review(manifest: dict, findings: list[dict], review_number: in
         "",
         summary,
         "",
-        "Review comments for this PR, with each item’s source, current status, and linked discussion.",
+        "Expand a comment for a plain-language explanation, the suggested fix, and what closes it. "
+        "The source icon identifies the reviewer; **Link** opens the original discussion.",
         "",
         "### Review comments",
         "",
-        *findings_table(findings),
+        (f"{_status_badge('Pending')} Pending · still open &nbsp; "
+         f"{_status_badge('Accepted')} Accepted · human approved, still open &nbsp; "
+         f"{_status_badge('Addressed')} Addressed · fix verified &nbsp; "
+         f"{_status_badge('Rejected')} Rejected · human declined"),
+        "",
+        "**To close a comment:** implement the requested behavior and run `/review-bot verify`; "
+        "the bot marks it Addressed only after verification confirms the fix. A human may reply directly "
+        "to the original inline comment to explicitly accept it (still open) or reject it (resolved). "
+        "Accepted records human approval but does not close the comment. "
+        "Inline threads are resolved after an Addressed or human-Rejected status is published.",
+        "",
+        *review_comments(findings, manifest),
     ]
     if risk_assessment is not None:
         lines.extend(["", encode_risk_assessment(risk_assessment)])
@@ -1273,10 +1563,10 @@ def main() -> None:
                 for item in new_ledger if item.get("status") == "rejected"
             ],
             "finding_statuses": [
-                {"id": item["id"], "status": finding_disposition(item),
+                {"id": item["id"], "status": status,
                  "source": item.get("source") or "Review bot",
                  "source_comment_url": item.get("source_comment_url")}
-                for item in new_ledger
+                for item, status in review_comment_statuses(new_ledger)
             ],
         }, indent=2))
         if args.ledger_output:

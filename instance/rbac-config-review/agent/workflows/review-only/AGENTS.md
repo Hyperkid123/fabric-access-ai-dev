@@ -320,10 +320,9 @@ organization member on an existing, unpaused review task.
    ```
 
    This preserves the `Review N` count and the PR-purpose sentence. The
-   updated status table reflects confirmed resolutions and any newly assessed
-   participant comments, and a
-   `Last verification` line records the UTC check time, pinned head, and links
-   to every command handled in this pass. Get existing
+   updated expandable cards reflect confirmed resolutions and any newly
+   assessed participant comments. Do not add a separate verification message;
+   verification details belong inside the relevant expanded comment card. Get existing
    inline links without posting comments by running
    `post_inline_comments.py --repo <owner>/<repo> --pr <number>
    --head-sha <head_sha> --comments <empty-inline-comments.json>
@@ -346,8 +345,9 @@ organization member on an existing, unpaused review task.
 
    The script reads the prepared body, calls Bot Memory `task_update`, then
    reads the task back and checks the exact body and SHAs. Publish the status
-   review in place using its existing `review_id`. Only after GitHub confirms that update,
-   resolve threads for entries whose ledger status is `addressed`:
+   review in place using its existing `review_id`. Only after GitHub confirms
+   that update, resolve inline threads for entries whose ledger status is
+   `addressed` or whose `rejected` status records an explicit human decision:
 
    ```
    python3 "<review-workflow-dir>/resolve_review_threads.py" \
@@ -355,8 +355,9 @@ organization member on an existing, unpaused review task.
      --ledger <verified-ledger.json>
    ```
 
-   The resolver matches the finding marker on a comment authored by this bot,
-   checks the PR head again, and uses GitHub's review-thread resolution API;
+   The resolver matches the finding marker on a comment authored by this bot
+   or the exact tracked inline-comment ID for participant feedback, checks the
+   PR head again, and uses GitHub's review-thread resolution API;
    the bot's GitHub token needs `Pull requests: write` permission.
    It never resolves open or uncertain findings. A missing thread, changed
    head, or GitHub permission error leaves the task retryable; retain the
@@ -601,7 +602,7 @@ retryable.
    "suggested_fix":"..."}],
    "participant_feedback":[{"comment_key":"review-comment:123",
    "disposition":"accepted|addressed|rejected|informational|follow-up",
-   "summary":"...","reason":"...",
+   "summary":"...","reason":"...","human_decision":"accepted|rejected",
    "refs":[{"repo":"owner/repo","sha":"40-character pinned SHA",
    "file":"path","line":1}]}]}. The evidence gate supplies stable `C1`,
    `C2`, ... IDs and author/source labels from GitHub. Include every comment
@@ -612,7 +613,16 @@ retryable.
    suggestion or concern, `addressed` only when current pinned code already
    implements it (with non-empty pinned `refs`), `rejected` when it is
    inapplicable or unsupported, `informational` for non-actionable discussion,
-   and `follow-up` when more action is needed. Keep summaries under 500
+   and `follow-up` when more action is needed. These are internal
+   classifications: a model-classified `rejected` item remains user-facing
+   `Pending`; `informational` and `superseded` items are not shown as
+   actionable comments. Set optional `human_decision` only when a verified
+   human explicitly accepts or rejects in a direct reply to a tracked inline
+   review comment, and only on that reply's feedback record. Never infer the
+   decision from an AI verdict, a bot comment, a GitHub review vote, or an
+   unrelated discussion. Public `Accepted` and `Rejected` statuses come only
+   from that human decision. `Addressed` requires verifier-confirmed code
+   evidence and pinned refs. Keep summaries under 500
    characters and reasons under 1,200. Write `pr_summary` as one clear sentence of
    at most 280 characters describing what the PR changes. Base it on the PR
    title, description, and reviewed diff; do not summarize findings or verdicts.
@@ -721,11 +731,16 @@ retryable.
    the seven-finding limit, and one verdict per finding, and writes the
    task's ledger.json (initial ledger on the first review, merged ledger on
    later reviews). The ledger form also validates re-checks. It renders the
-   review body inside `publication.json` with the PR purpose, short page
-   description, and source-aware review-comments table. Risk and ledger data
-   remain in hidden, revision-bound markers. It also writes rejected candidates
-   with their verifier reasons to the JSON
-   `rejected_findings` array and the status table, but never to inline comments.
+   review body inside `publication.json` with the PR purpose and expandable
+   review-comment cards. Each card has a colored status badge, source avatar
+   and name, a short claim, and a link to its source discussion. Expansion
+   explains the comment, impact, suggested fix, human decision or verification
+   evidence, and closure condition. Visible statuses are only `Pending`,
+   `Accepted`, `Addressed`, and `Rejected`; `Accepted` and `Rejected` require
+   an explicit human decision, while `Addressed` requires verifier-confirmed
+   code evidence. Verifier-refuted candidates remain in the output JSON and
+   hidden ID ledger but are not published as review comments. Risk and ledger
+   data remain in hidden, revision-bound markers.
    It reports the update_count (0 on the first review).
 
    After the verifier and evidence gate confirm the findings, route new
@@ -750,20 +765,20 @@ retryable.
 
    For `manifest.format == "standard"`, use the generated publication JSON and
    inline comments. The status summary has a `Review N` heading (without `#N`),
-   the one-sentence `pr_summary`, a short description explaining the page, and
-   a compact `ID | Status | Source | Finding` table. The table contains only
-   review comments: confirmed findings and evaluated participant comments from
-   humans or other review bots. It includes `Accepted`, `Rejected`, `Addressed`,
-   `Follow-up`, `Informational`, and `Superseded` entries. It omits affected
-   areas, visible risk and verification messages, and command help. The table
-   keeps each heading to one short word, displays IDs in code style, and puts
-   severity, dimensions, and the inline-thread link in the `Finding` cell. Keep
-   IDs and status values nonbreaking so narrow columns do not split them across
-   lines. Rejected findings remain in the table and ledger but never receive
-   inline comments. Keep detailed finding content in inline comments. A hidden
-   revision-bound risk marker preserves the assessment for later cycles;
-   `manifest.format == "custom"` uses the same status template and only changes
-   detailed inline-comment layout.
+   the one-sentence `pr_summary`, and expandable cards for actionable review
+   comments only. Each card shows a stable ID, colored status badge, source
+   avatar/name, short claim, and source link. Expansion explains the comment,
+   impact, suggested fix, relevant human decision or verification evidence,
+   and closure condition. User-facing statuses are only `Pending`, `Accepted`,
+   `Addressed`, and `Rejected`; human decisions alone set `Accepted` or
+   `Rejected`, while `Addressed` requires verifier-confirmed pinned code
+   evidence. Model classifications do not become statuses. Informational,
+   superseded, and verifier-refuted candidates are not shown as actionable
+   comments. Do not add affected areas, risk, verification, or command-help
+   sections outside the comment cards. A hidden revision-bound risk marker
+   preserves the assessment for later cycles; `manifest.format == "custom"`
+   uses the same status template and only changes detailed inline-comment
+   layout.
    First run the same command with `--skill-results <skill-results.json>
    --risk-assessment <risk-assessment.json> --prepare-custom <verified.json>`.
    It writes the PR summary, confirmed and rejected findings, updated ledger, review
@@ -771,8 +786,8 @@ retryable.
    does not write a review. Read each of those guides and results, and use each skill's requested
    layout to compose `custom-format.json` from only the verified JSON. Keep
    skill-specific wording and structure in inline comments. The summary still
-   uses the fixed `Review N`, `pr_summary`, and Findings-table template. Do not
-   put finding detail in the status table.
+   uses the fixed `Review N`, `pr_summary`, and expandable comment-card
+   template. Keep detailed finding content inside each card's expanded content.
    If a selected guide does not specify an output layout, stop and report that
    custom formatting cannot be determined; do not invent a layout.
    Each skill's inline findings must reflect only completed passes and confirmed
@@ -901,15 +916,20 @@ retryable.
    request changes, or post a second summary when a tracked review exists. Read
    `review_id` and `review_url` from its JSON output, then save them in task
    metadata. Keep `pending_publication` until findings, context comments,
-   summary, risk label, and verified-approval label are all synchronized so a
-   retry reuses the same validated payload and count. GitHub may create
+   summary, addressed/rejected thread resolutions, risk label, and
+   verified-approval label are all synchronized so a retry reuses the same
+   validated payload and count. GitHub may create
    separate review records for inline comments; keep
    tracking the summary review's ID.
    Run `python3 "<review-workflow-dir>/review_comment_footer.py" --repo
    <owner>/<repo> --pr <number> --review-id <review_id>` after the status
    review is published. This adds the direct status link to inline findings
-   and context questions posted before the review existed. Retain
-   `pending_publication` if footer sync fails; a retry uses the same payload.
+   and context questions posted before the review existed. Then run the same
+   `resolve_review_threads.py` command shown above with `<ledger.json>` after
+   every full or verification-only status update. It resolves only verified
+   `addressed` or human-`rejected` inline comments and is idempotent. Retain
+   `pending_publication` if footer sync or thread resolution fails; a retry
+   uses the same payload.
    Then run `python3 "<review-workflow-dir>/review_risk_label.py" --repo
    <owner>/<repo> --pr <number> --head-sha <head_sha> --base-sha <base_sha>
    --assessment <risk-assessment.json>`. It rechecks the live revision,

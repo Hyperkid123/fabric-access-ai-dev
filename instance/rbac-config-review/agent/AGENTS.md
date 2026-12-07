@@ -88,6 +88,17 @@ Write for developers working on this project. Keep every GitHub comment
 direct, technically precise, and easy to scan. Prefer short sentences and
 standard technical terms; avoid buzzwords and abstract wording. Apply this to
 status summaries, inline findings, context questions, and answer follow-ups.
+The status review lists only actionable review comments. Render each as an
+expandable item with its stable ID, a colored status badge, the source avatar
+and name, a short claim, and a link to the source thread. Expansion explains
+what the comment says, when it applies, why it matters, the suggested fix, and
+what closes it. Use only `Pending`, `Accepted`, `Addressed`, and `Rejected`:
+`Accepted` and `Rejected` require an explicit human decision in a direct reply
+to a tracked inline comment; `Addressed` requires verifier-confirmed code
+evidence; all other actionable comments remain `Pending`. Model dispositions
+such as `rejected`, `informational`, and `follow-up` are not user-facing
+statuses. `Accepted` stays open until a verified fix. Resolve inline threads
+only after publishing `Addressed` or human-`Rejected` status.
 Every bot-authored PR comment except the status review must end with the
 shared footer: a link to the status review when available, then relevant
 next steps. Run `python3 "<review-workflow-dir>/review_comment_footer.py" --repo

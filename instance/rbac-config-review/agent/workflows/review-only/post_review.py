@@ -7,6 +7,7 @@ import argparse
 import json
 import re
 import subprocess
+from html import escape as html_escape
 from pathlib import Path
 
 from public_comment_safety import ensure_public_content
@@ -62,7 +63,20 @@ def resolve_finding_links(body: str, links: dict[str, str]) -> str:
         url = links.get(ident)
         return f"[{label}]({url})" if url else f"{label} (comment unavailable)"
 
-    return re.sub(r"\[([^\]]+)\]\(review-comment:(F[1-9]\d*)\)", replace_finding_link, body)
+    body = re.sub(r"\[([^\]]+)\]\(review-comment:(F[1-9]\d*)\)", replace_finding_link, body)
+
+    def replace_html_finding_link(match: re.Match[str]) -> str:
+        ident = match.group(1)
+        url = links.get(ident)
+        if not url:
+            return "<span>Link unavailable</span>"
+        return f'<a href="{html_escape(url, quote=True)}">Link</a>'
+
+    return re.sub(
+        r'<a href="review-comment:(F[1-9]\d*)">Link</a>',
+        replace_html_finding_link,
+        body,
+    )
 
 
 def publish(repo: str, pr: int, head: str, base: str, publication: Path,

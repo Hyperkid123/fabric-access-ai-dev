@@ -70,6 +70,13 @@ def accept_one(manifest, report, ident="F1"):
     }]})
 
 
+def assert_comment_card(body, ident="F1", status="Pending", dimension=None):
+    assert f"<summary><code>{ident}</code> ·" in body
+    assert f"https://img.shields.io/badge/{status}-" in body
+    if dimension is not None:
+        assert f"<strong>Review dimension</strong> · {dimension}</p>" in body
+
+
 def test_standard_review_states_the_originating_dimension(tmp_path):
     manifest = snapshot(tmp_path)
     manifest["review_plan"] = {"passes": [{"name": "cross-repo-dependencies"}]}
@@ -81,6 +88,7 @@ def test_standard_review_states_the_originating_dimension(tmp_path):
     ]}, manifest, report)
     text = evidence.render_review(manifest, checked)
     comments = evidence.render_inline_comments(checked)
+    assert_comment_card(text, dimension="cross-repo-dependencies")
     assert "cross-repo-dependencies" in text
     assert "**Dimension:** cross-repo-dependencies" in comments[0]["body"]
 
@@ -94,9 +102,10 @@ def test_first_cycle_ledger_has_no_carried_entries(tmp_path):
     assert ledger[0]["status"] == "open"
     body = evidence.render_ledger(manifest, ledger, accepted, update_count=1)
     assert body.startswith("## Review 2\n")
+    assert_comment_card(body, dimension="not recorded in prior review")
     assert "not recorded in prior review" in body
-    assert "| <code>F1</code> | Follow-up | Review bot | **blocking** · not recorded in prior review — [Thread](review-comment:F1) |" in body.replace("&#8288;", "")
-    assert "Old permission disappears" not in body
+    assert "Old permission disappears" in body
+    assert 'PERMISSION = "inventory.read_hosts"' not in body
     assert "fabric-access-review:" + "a" * 40 + ":" + "b" * 40 in body
 
 
@@ -108,7 +117,7 @@ def test_status_review_omits_verification_messages(tmp_path):
                                   summary="This PR updates permissions.", last_verification=line)
     assert body.startswith(
         "## Review 2\n\nThis PR updates permissions.\n\n"
-        "Review comments for this PR, with each item’s source, current status, and linked discussion."
+        "Expand a comment for a plain-language explanation, the suggested fix, and what closes it."
     )
     assert "**Last verification:**" not in body
     assert f"/commit/{'a' * 40}" not in body
@@ -116,7 +125,8 @@ def test_status_review_omits_verification_messages(tmp_path):
     assert "#issuecomment-102" not in body
     assert "Affected areas" not in body
     assert "Change risk" not in body
-    assert "/review-bot" not in body
+    assert "To close a comment" in body
+    assert "/review-bot verify" in body
     with pytest.raises(evidence.EvidenceError, match="unique positive"):
         evidence.verification_status_line(manifest, [101, 101], verified_at)
 
@@ -162,7 +172,8 @@ def test_same_head_rereview_increments_heading_and_retains_finding(tmp_path, mon
     assert json.loads(capsys.readouterr().out)["update_count"] == 1
     second_text = json.loads(second_body.read_text())["body"]
     assert second_text.startswith("## Review 2\n")
-    assert "| <code>F1</code> | Follow-up | Review bot | **blocking** · not recorded in prior review — [Thread](review-comment:F1) |" in second_text.replace("&#8288;", "")
+    assert_comment_card(second_text, dimension="not recorded in prior review")
+    assert "The alias is still missing" in second_text
     assert json.loads(second_ledger.read_text())[0]["id"] == "F1"
 
 
@@ -245,7 +256,7 @@ def test_custom_format_uses_confirmed_findings_and_preserves_skill_layout(tmp_pa
     capsys.readouterr()
     rendered = json.loads(body.read_text())["body"]
     assert rendered.startswith("## Review 1")
-    assert "| <code>F1</code> | Follow-up | Review bot | **blocking** · goose-kiss-review — [Thread](review-comment:F1) |" in rendered.replace("&#8288;", "")
+    assert_comment_card(rendered, dimension="goose-kiss-review")
     assert "**Location:**" not in rendered
     posted = json.loads(inline.read_text())
     assert len(posted) == 1
@@ -272,7 +283,7 @@ def test_custom_rereview_keeps_ledger_ids_and_skill_heading(tmp_path):
     custom = {"inline_comments": []}
     body, comments = evidence.render_custom(manifest, ledger, [], 1, custom)
     assert body.startswith("## Review 2")
-    assert "| <code>F1</code> | Follow-up | Review bot | **blocking** · not recorded in prior review — [Thread](review-comment:F1) |" in body.replace("&#8288;", "")
+    assert_comment_card(body, dimension="not recorded in prior review")
     assert comments == []
 
 
@@ -311,7 +322,7 @@ def test_custom_summary_remains_compact_for_carried_findings(tmp_path):
     custom = {"inline_comments": []}
     body, comments = evidence.render_custom(manifest, ledger, [], 0, custom)
     assert body.startswith("## Review 1")
-    assert "| <code>F1</code> | Follow-up | Review bot | **blocking** · correctness — [Thread](review-comment:F1) |" in body.replace("&#8288;", "")
+    assert_comment_card(body, dimension="correctness")
     assert comments == []
 
 
@@ -336,8 +347,9 @@ def test_addressed_verification_with_confirmed_verdict_closes_entry(tmp_path):
 
     body = evidence.render_ledger(manifest, updated, [], update_count=2)
     assert body.startswith("## Review 3\n")
-    assert "| <code>F1</code> | Addressed | Review bot | **blocking** · not recorded in prior review — [Thread](review-comment:F1) |" in body.replace("&#8288;", "")
-    assert "Alias added" not in body
+    assert_comment_card(body, status="Addressed", dimension="not recorded in prior review")
+    assert "Alias added" in body
+    assert "Verified code" in body
 
 
 def test_addressed_verification_requires_pinned_ref(tmp_path):
@@ -371,7 +383,8 @@ def test_refuted_addressed_claim_stays_open(tmp_path):
     assert "not confirmed" in updated[0]["status_note"]
 
     body = evidence.render_ledger(manifest, updated, [], update_count=2)
-    assert "| <code>F1</code> | Follow-up | Review bot | **blocking** · not recorded in prior review — [Thread](review-comment:F1) |" in body.replace("&#8288;", "")
+    assert_comment_card(body, dimension="not recorded in prior review")
+    assert "Claimed fix not confirmed" in body
 
 
 def test_still_open_verification_needs_no_verdict(tmp_path):

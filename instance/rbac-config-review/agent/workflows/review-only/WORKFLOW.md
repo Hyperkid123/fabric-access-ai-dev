@@ -7,19 +7,22 @@ never edits, commits, pushes, submits a GitHub approval or change request, or
 merges — it keeps one GitHub review summary per PR and edits it in place each
 cycle. It can add `dev-bot-review-approved` as a workflow label after the
 verified ledger has no open findings; it does not submit an `APPROVE` review.
-It also
-posts one idempotent inline thread per actionable finding, using the same
-finding ID in the summary and inline comment. The status comment contains a
-one-sentence PR purpose, a short description of the page, and a compact
-`ID | Status | Source | Finding` table. The table contains review comments only:
-the review bot's findings and evaluated human or other-bot comments such as
-CodeRabbit and Platex. It retains accepted, rejected, addressed, follow-up,
-informational, and superseded entries. The Source column identifies who raised
-each comment; severity, dimensions, and discussion links share the Finding
-cell. It omits affected-area, risk, verification, and command-help sections.
-Scenario steps, expected and actual results, evidence, and fixes stay in inline
-comments. Keep IDs and status values nonbreaking so narrow rendered columns do
-not split them across lines; keep all four headers on one line. Hidden
+It also posts one idempotent inline thread per actionable finding, using the
+same finding ID in the status summary and inline comment. The status comment
+contains the PR purpose and expandable review-comment cards only. Each card
+shows its stable ID, colored status badge, source avatar and name, short claim,
+and source link. Expansion explains what the comment says, when it applies,
+why it matters, the suggested fix, any human decision or verified fix evidence,
+and what closes it. Sources include this Rehor reviewer, CodeRabbit, Fullsend,
+other GitHub bot accounts, and human commenters. The only visible statuses are
+`Pending`, `Accepted`, `Addressed`, and `Rejected`: human decisions alone can
+set `Accepted` or `Rejected`; `Addressed` requires verifier-confirmed code
+evidence; all other actionable comments remain `Pending`. Informational and
+superseded entries are retained in the ledger for ID stability but are not
+shown as actionable comments. `Accepted` remains open. Publish the updated
+status before resolving inline threads marked `Addressed` or human-`Rejected`.
+Verifier-refuted code candidates are retained internally but do not appear as
+review comments. Hidden
 versioned ledger, risk, and revision markers are restored from GitHub at the
 start of later cycles, so review history does not depend on an instance-local
 file surviving.
@@ -93,13 +96,13 @@ feedback.
 | Missing-context detector | `.opencode/agents/missing-context-detector.md` | **AI** (subagent) | Asks zero or more distinct material questions (one per comment, no fixed cap), then evaluates author answers against pinned context |
 | Explanation quality | `skills/explanatory-answer/SKILL.md` | **AI** (review-runner) | General guidance for direct answers, causal reasoning, evidence, and requested Mermaid diagrams; this workflow maps it to finding fields |
 | Verifier | `.opencode/agents/review-verifier.md` | **AI** (subagent) | Independently challenges proposed code findings and every new or edited human or bot comment disposition using pinned sources |
-| Evidence gate | `review_evidence.py` | Script | Rejects findings without pinned locations/references; caps code findings at seven; requires a disposition and independent verdict for every new or edited participant comment; renders a short description and source-aware review-comments table |
+| Evidence gate | `review_evidence.py` | Script | Rejects findings without pinned locations/references; caps code findings at seven; requires a disposition and independent verdict for every new or edited participant comment; renders expandable source-aware comment cards with four user-facing statuses |
 | Risk label publisher | `review_risk_label.py` | Script | Rechecks PR SHAs, applies exactly one risk label, and removes conflicting risk labels |
 | Verified approval label | `review_approval_label.py` | Script | Clears `dev-bot-review-approved` before a new full review; synchronizes it after full review or verification only when no code finding or participant suggestion remains open |
 | Review ledger transport | Rehor `fabric-review-queue` preflight, `review_ledger.py`, `post_review.py` | Script | Embeds a public-safe ledger in the status review and restores it from GitHub before a model session |
 | Pending publication persistence | `persist_pending_publication.py` | Script | Reads the prepared body from disk, stores it through Bot Memory MCP, and verifies the exact body and revision in task state |
 | Inline publisher | `post_inline_comments.py` | Script | Posts or updates one anchored comment per confirmed finding on the current PR head, deduplicated by finding ID |
-| Finding thread resolver | `resolve_review_threads.py` | Script | Resolves only bot-authored finding threads whose addressed state was confirmed by the verifier and published in the status ledger |
+| Review thread resolver | `resolve_review_threads.py` | Script | Resolves only inline comments whose verifier-confirmed `Addressed` or explicit human `Rejected` status was published in the status ledger |
 
 The learning-extraction dimension and the GitHub KISS recipe are opt-in.
 For the KISS recipe, the bot's Python processor
@@ -415,10 +418,10 @@ sequenceDiagram
         V->>R: verdicts.json (confirmed/refuted/uncertain)
     end
     rect rgb(226, 227, 229)
-        R->>R: review_evidence.py → concise review-comments status + publication + inline/context comments + ledger
+      R->>R: review_evidence.py → expandable review-comment cards + publication + inline/context comments + ledger
     end
     R->>GH: post/update inline threads and context questions
-    R->>GH: create/update one status summary with the review-comments table and links
+    R->>GH: create/update one status summary with expandable review-comment cards and source links
     R->>GH: synchronize dev-bot-review-approved only when ledger has no open findings
     R->>Q: task_update (status=pr_open, reviewed SHA, review_id, update_count)
 ```
@@ -493,18 +496,21 @@ those (same adversarial check as new findings) before the ledger entry closes.
 `"still_open"`/`"uncertain"` need no verdict. One re-check per currently-open
 entry is required; the merged result becomes the new `ledger.json`. The posted
 review body has a `Review N` heading, a one-sentence description of what the PR
-changes, a short explanation of the status page, and a source-aware table of
-review comments with stable IDs, status, and discussion links. Detailed
-explanations stay in inline comments or the linked source comment. Review
-numbers omit the `#` prefix so GitHub does not treat them as issue links.
+changes, and expandable cards for actionable review comments. Each card shows
+its source avatar/name, stable ID, one of the four allowed statuses, a short
+claim, and a link to the original discussion. Expansion explains the comment,
+impact, suggested fix, relevant human-decision or verification evidence, and
+the condition for closing it. Review numbers omit the `#` prefix so GitHub does
+not treat them as issue links.
 
 The hidden payload is not private data: GitHub returns HTML-comment text in
-the review body API to anyone who can access the PR. It stores only the fields
-needed to resume the review. Open findings contain the same claim, scenario,
-expected and actual results, impact, suggested fix, and pinned references already shown in their inline
-comments, with raw source-line text removed. Addressed findings are reduced to
-ID/status tombstones so IDs are never reused. Verifier notes and other
-unpublished analysis are not included. Never include credentials, secrets, or
+the review body API to anyone who can access the PR. It stores only the public
+fields needed to resume the review and render the status cards. Open, addressed,
+and human-rejected findings retain their short explanation, impact, suggested
+fix, and pinned references; raw source-line text and unpublished verifier
+analysis are removed. Legacy addressed tombstones remain valid and link back
+to their original thread. Verifier-refuted candidates remain ID-only
+tombstones so IDs are never reused. Never include credentials, secrets, or
 private instructions. Before posting, status, inline, and context-comment
 publishers reject recognized credential patterns and some common personal or
 payment identifiers without echoing their values. This guard covers common
@@ -592,18 +598,46 @@ thread. Finding IDs use code styling to avoid wrapping.
 
 This PR aligns the documented role response with the fields returned by the handler.
 
-Review comments for this PR, with each item’s source, current status, and linked discussion.
+Expand an item to see what it means, why it matters, the suggested fix, and what closes it.
 
 ### Review comments
 
-| ID | Status | Source | Finding |
-|---|---|---|---|
-| `F1` | Accepted | Review bot | **blocking** · correctness — [Thread](review-comment:F1) |
-| `C1` | Accepted | CodeRabbit | Add a regression test for the new response field — [Comment](https://github.com/owner/repo/pull/42#discussion_r123) |
-| `F2` | Rejected | Review bot | **suggestion** · architecture — Verifier refuted the proposed claim. |
-| `C2` | Informational | Human (@developer) | Asked about rollout timing — [Comment](https://github.com/owner/repo/pull/42#issuecomment-234) |
-| `F3` | Addressed | Review bot | **nit** · documentation — [Thread](review-comment:F3) |
-| `F4` | Follow-up | Review bot | **blocking** · cross-repo-dependencies — [Thread](review-comment:F4) |
+<details>
+<summary><code>F1</code> · <img src="https://img.shields.io/badge/Pending-805B2A?style=for-the-badge" height="22" alt="Pending"> · 🤖 Rehor · <strong>Replacement operation is missing from the response</strong> · <a href="https://github.com/owner/repo/pull/42#discussion_r123">Link</a></summary>
+<blockquote>
+<p><strong>What the comment says</strong> · Clients cannot discover the replacement operation.</p>
+<p><strong>When it happens</strong> · A client handles a denied request using the response fields.</p>
+<p><strong>Why it matters</strong> · The client cannot guide users to the supported operation.</p>
+<p><strong>Suggested fix</strong> · Return the replacement operation in the documented field.</p>
+<p><strong>Close when</strong> · Implement the expected behavior and run <code>/review-bot verify</code>; the verifier must confirm the fix.</p>
+</blockquote>
+</details>
+
+<details>
+<summary><code>C1</code> · <img src="https://img.shields.io/badge/Accepted-365C82?style=for-the-badge" height="22" alt="Accepted"> · 🤖 CodeRabbit · <strong>Add a regression test for the new response field</strong> · <a href="https://github.com/owner/repo/pull/42#discussion_r456">Link</a></summary>
+<blockquote>
+<p><strong>What it means</strong> · The reviewer requested coverage for the response change.</p>
+<p><strong>Human decision</strong> · A human accepted the suggestion; it remains open until the test is added and verified.</p>
+<p><strong>Close when</strong> · Add the test and run <code>/review-bot verify</code>.</p>
+</blockquote>
+</details>
+
+<details>
+<summary><code>F3</code> · <img src="https://img.shields.io/badge/Addressed-3C674E?style=for-the-badge" height="22" alt="Addressed"> · 🤖 Rehor · <strong>Clarify the response documentation</strong> · <a href="https://github.com/owner/repo/pull/42#discussion_r789">Link</a></summary>
+<blockquote>
+<p><strong>What the comment says</strong> · The documented field name did not match the response.</p>
+<p><strong>Fix verification</strong> · The verifier confirmed the updated field name in the current code.</p>
+<p><strong>Close when</strong> · The fix is verified and the inline thread is resolved.</p>
+</blockquote>
+</details>
+
+<details>
+<summary><code>F2</code> · <img src="https://img.shields.io/badge/Rejected-844D55?style=for-the-badge" height="22" alt="Rejected"> · 🤖 Rehor · <strong>Use a different response field</strong> · <a href="https://github.com/owner/repo/pull/42#discussion_r987">Link</a></summary>
+<blockquote>
+<p><strong>Human decision</strong> · 👤 @developer explicitly rejected this suggestion. <a href="https://github.com/owner/repo/pull/42#discussion_r988">Decision comment</a></p>
+<p><strong>Close when</strong> · The human rejection is recorded and the inline thread is resolved.</p>
+</blockquote>
+</details>
 
 <!-- dev-review-bot:fabric-access-review:<head_sha>:<base_sha> -->
 <!-- dev-review-bot:risk-assessment:v1:<revision-bound-public-risk> -->
@@ -719,10 +753,11 @@ bot_status_update(instance_id="fabric-access-review", state="idle",
   one — there is at most one review summary per PR. The inline publisher
   upserts comments by finding ID for the current head, so retries do not
   duplicate a thread. Summary headings use `Review N` (without `#N`), followed
-  by a short PR-purpose sentence, a brief explanation, and a compact
-  review-comments table. Finding IDs use code styling to avoid wrapping; each
-  row shows its status and source, with severity, dimensions, and any
-  inline-comment link in one Finding cell. Inline comments start with the same ID; custom formats preserve their selected
+  by a short PR-purpose sentence and expandable cards for actionable review
+  comments. Each card shows its source avatar/name, stable ID, status badge,
+  short claim, and discussion link. Expansion shows the explanation, impact,
+  suggested fix, relevant decision or verification, and closure condition.
+  Inline comments start with the same ID; custom formats preserve their selected
   skill's detailed layout. GitHub may create separate review records for inline
   comments; the tracked `review_id` remains the summary review's ID. A
   `<!-- dev-review-bot:fabric-access-review:<head_sha>:<base_sha> -->`

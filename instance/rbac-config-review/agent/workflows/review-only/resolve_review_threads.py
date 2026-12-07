@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Resolve bot finding threads whose addressed state is already validated."""
+"""Resolve inline review threads after a verified fix or human rejection."""
 
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ query($owner: String!, $name: String!, $number: Int!, $after: String) {
           id
           isResolved
           comments(first: 100) {
-            nodes { body author { login } }
+            nodes { databaseId body author { login } }
           }
         }
         pageInfo { hasNextPage endCursor }
@@ -89,7 +89,7 @@ def bot_login() -> str:
     return result.stdout.strip()
 
 
-def addressed_ids(ledger_path: Path) -> list[str]:
+def resolvable_comments(ledger_path: Path, repo: str, number: int) -> list[dict]:
     ledger = json.loads(ledger_path.read_text())
     if not isinstance(ledger, list) or any(not isinstance(item, dict) for item in ledger):
         raise ValueError("Ledger must be an array of findings")
@@ -100,8 +100,22 @@ def addressed_ids(ledger_path: Path) -> list[str]:
             raise ValueError("Ledger contains an invalid finding or comment ID")
         if status not in {"open", "addressed", "rejected", "informational", "superseded"}:
             raise ValueError(f"Ledger contains an invalid status for {ident}")
-        if ident.startswith("F") and status == "addressed":
-            result.append(ident)
+        decision = item.get("human_decision")
+        should_resolve = status == "addressed" or (
+            status == "rejected" and isinstance(decision, dict)
+            and decision.get("status") == "rejected"
+        )
+        if not should_resolve:
+            continue
+        if ident.startswith("F"):
+            result.append({"id": ident, "kind": "finding"})
+            continue
+        source_key = item.get("source_comment_key")
+        source_url = item.get("source_comment_url")
+        match = re.fullmatch(r"review-comment:([1-9]\d*)", source_key or "")
+        expected_url = f"https://github.com/{repo}/pull/{number}#discussion_r{match.group(1)}" if match else None
+        if match and source_url == expected_url:
+            result.append({"id": ident, "kind": "comment", "comment_id": int(match.group(1))})
     return result
 
 
@@ -130,7 +144,8 @@ def review_threads(owner: str, name: str, number: int) -> list[dict]:
             raise RuntimeError("GitHub review-thread pagination is missing its cursor")
 
 
-def matching_threads(threads: list[dict], ident: str, login: str) -> list[dict]:
+def matching_threads(threads: list[dict], target: dict, login: str) -> list[dict]:
+    ident = target["id"]
     marker = f"<!-- dev-review-bot:fabric-access-finding:{ident} -->"
     legacy_marker = f"<!-- fabric-access-finding:{ident} -->"
     matches = []
@@ -139,15 +154,22 @@ def matching_threads(threads: list[dict], ident: str, login: str) -> list[dict]:
         comments = connection.get("nodes") if isinstance(connection, dict) else None
         if not isinstance(comments, list):
             continue
-        found = any(
-            isinstance(comment, dict)
-            and isinstance(comment.get("body"), str)
-            and (marker in comment["body"] or legacy_marker in comment["body"])
-            and isinstance(comment.get("author"), dict)
-            and isinstance(comment["author"].get("login"), str)
-            and comment["author"]["login"].casefold() == login.casefold()
-            for comment in comments
-        )
+        if target["kind"] == "finding":
+            found = any(
+                isinstance(comment, dict)
+                and isinstance(comment.get("body"), str)
+                and (marker in comment["body"] or legacy_marker in comment["body"])
+                and isinstance(comment.get("author"), dict)
+                and isinstance(comment["author"].get("login"), str)
+                and comment["author"]["login"].casefold() == login.casefold()
+                for comment in comments
+            )
+        else:
+            found = any(
+                isinstance(comment, dict)
+                and comment.get("databaseId") == target["comment_id"]
+                for comment in comments
+            )
         if found and isinstance(thread.get("id"), str):
             matches.append(thread)
     return matches
@@ -158,8 +180,8 @@ def resolve(repo: str, number: int, head: str, ledger_path: Path) -> dict:
         raise ValueError("Repository or PR number is invalid")
     if not SHA_RE.fullmatch(head):
         raise ValueError("Expected head SHA is invalid")
-    ids = addressed_ids(ledger_path)
-    if not ids:
+    targets = resolvable_comments(ledger_path, repo, number)
+    if not targets:
         return {"resolved": [], "already_resolved": []}
     if current_head(repo, number) != head:
         raise RuntimeError("PR head changed before finding threads could be resolved")
@@ -168,8 +190,9 @@ def resolve(repo: str, number: int, head: str, ledger_path: Path) -> dict:
     owner, name = repo.split("/", 1)
     threads = review_threads(owner, name, number)
     resolved, already_resolved = [], []
-    for ident in ids:
-        matches = matching_threads(threads, ident, login)
+    for target in targets:
+        ident = target["id"]
+        matches = matching_threads(threads, target, login)
         if not matches:
             raise RuntimeError(f"No bot-authored inline thread found for addressed finding {ident}")
         for thread in matches:
