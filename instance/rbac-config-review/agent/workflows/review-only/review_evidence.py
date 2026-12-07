@@ -401,6 +401,11 @@ def expected_feedback_comments(manifest: dict, ledger: list[dict]) -> dict[str, 
 
 def human_decision_target(comment: dict, manifest: dict, ledger: list[dict]) -> dict | None:
     """Bind a human decision to the inline review comment it directly replies to."""
+    parent_finding_id = comment.get("parent_finding_id")
+    if (isinstance(parent_finding_id, str)
+            and re.fullmatch(r"F[1-9]\d*", parent_finding_id)
+            and any(entry.get("id") == parent_finding_id for entry in ledger)):
+        return {"finding_id": parent_finding_id}
     parent_id = comment.get("in_reply_to_id")
     if type(parent_id) is not int or parent_id < 1:
         return None

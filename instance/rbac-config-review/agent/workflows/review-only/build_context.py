@@ -24,6 +24,7 @@ STOP_WORDS = {
     "import", "return", "string", "tests", "true", "value",
 }
 TOKEN = re.compile(r"[A-Za-z][A-Za-z0-9_.:/-]{5,}")
+FINDING_MARKER = re.compile(r"<!-- dev-review-bot:fabric-access-finding:(F[1-9]\d*) -->")
 
 
 class ContextError(RuntimeError):
@@ -66,7 +67,12 @@ def participant_comments(repo: str, pr_number: int, actor: dict | None = None) -
     )
     comments = []
     for source, endpoint, time_field in sources:
-        for item in gh_items(endpoint):
+        source_items = gh_items(endpoint)
+        comments_by_id = {
+            item["id"]: item for item in source_items
+            if type(item.get("id")) is int and item["id"] > 0
+        }
+        for item in source_items:
             author = item.get("user") or {}
             login = author.get("login") if isinstance(author, dict) else None
             body = item.get("body")
@@ -118,6 +124,17 @@ def participant_comments(repo: str, pr_number: int, actor: dict | None = None) -
             for key in ("path", "line", "original_line", "in_reply_to_id", "state"):
                 if key in item:
                     entry[key] = item[key]
+            if source == "review-comment":
+                parent_id = item.get("in_reply_to_id")
+                parent = comments_by_id.get(parent_id) if type(parent_id) is int else None
+                parent_author = parent.get("user") if isinstance(parent, dict) else None
+                parent_login = parent_author.get("login") if isinstance(parent_author, dict) else None
+                parent_body = parent.get("body") if isinstance(parent, dict) else None
+                match = FINDING_MARKER.search(parent_body) if isinstance(parent_body, str) else None
+                if (isinstance(parent_login, str)
+                        and parent_login.casefold() == actor_login.casefold()
+                        and match):
+                    entry["parent_finding_id"] = match.group(1)
             comments.append(entry)
     comments.sort(key=lambda item: (item["created_at"], item["comment_key"]))
     return comments

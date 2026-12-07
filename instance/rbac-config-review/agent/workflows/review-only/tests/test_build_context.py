@@ -194,3 +194,31 @@ def test_build_uses_final_head_line_numbers_for_a_multi_commit_pr(tmp_path, monk
     assert [(line["line"], line["side"]) for line in lines if line["text"] == "target_permission = True"] == [
         (4, "added")
     ]
+
+
+def test_participant_reply_carries_its_bot_finding_parent(monkeypatch):
+    parent = {
+        "id": 801,
+        "user": {"login": "platex-rehor-bot", "type": "Bot"},
+        "body": "Finding details\n\n<!-- dev-review-bot:fabric-access-finding:F1 -->",
+    }
+    reply = {
+        "id": 802,
+        "in_reply_to_id": 801,
+        "user": {"login": "reviewer", "type": "User"},
+        "body": "Rejected; the API has a compatibility requirement.",
+        "created_at": "2026-12-07T12:00:00Z",
+        "updated_at": "2026-12-07T12:00:00Z",
+    }
+
+    def comments(endpoint):
+        return [parent, reply] if "/pulls/42/comments?" in endpoint else []
+
+    monkeypatch.setattr(context, "gh_items", comments)
+    result = context.participant_comments(
+        "org/rbac", 42, {"login": "platex-rehor-bot"},
+    )
+
+    assert len(result) == 1
+    assert result[0]["comment_key"] == "review-comment:802"
+    assert result[0]["parent_finding_id"] == "F1"
