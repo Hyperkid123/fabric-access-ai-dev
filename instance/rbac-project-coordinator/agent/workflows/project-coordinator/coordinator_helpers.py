@@ -233,7 +233,7 @@ def labels(issue: dict) -> list[str]:
     return list(value(issue, "labels") or [])
 
 
-def implementation_children(siblings: list[dict], control: dict, field_id: str) -> list[dict]:
+def implementation_children(siblings: list[dict], control: dict, field_id: str, control_label: str) -> list[dict]:
     control_team = team_id(control, field_id)
     if not control_team:
         return []
@@ -241,6 +241,7 @@ def implementation_children(siblings: list[dict], control: dict, field_id: str) 
         issue for issue in siblings
         if key_of(issue) != key_of(control)
         and team_id(issue, field_id) == control_team
+        and not (control_label in labels(issue) and is_complete(issue))
     ]
 
 

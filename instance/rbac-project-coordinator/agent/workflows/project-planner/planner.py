@@ -200,7 +200,7 @@ def current_request(
     ticket_snapshot = {}
     if re.fullmatch(r"customfield_\d+", team_field_id):
         siblings = search_all(f'parent = "{parent}" ORDER BY key ASC')
-        children = implementation_children(siblings, control, team_field_id)
+        children = implementation_children(siblings, control, team_field_id, control_label)
         implementation_tickets = [issue_context(item) for item in children]
         ticket_snapshot = planner_ticket_snapshot(children, team_field_id)
         ticket_snapshot_hash = ticket_plan_digest(ticket_snapshot)
