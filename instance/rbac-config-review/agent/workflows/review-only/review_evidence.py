@@ -963,6 +963,19 @@ def render_review_comment(item: dict, manifest: dict) -> list[str]:
                 f"{html_escape(assessment, quote=False)}</p>"
             )
     else:
+        parts.append(
+            f"<p><strong>Review dimension</strong> · "
+            f"{html_escape(dimension_label(item), quote=False)}</p>"
+        )
+        severity = _plain_text(item.get("severity"))
+        if severity:
+            parts.append(f"<p><strong>Severity</strong> · {html_escape(severity, quote=False)}</p>")
+        assessment = _plain_text(item.get("status_note"))
+        if assessment:
+            parts.append(
+                f"<p><strong>Review bot assessment</strong> · "
+                f"{html_escape(assessment, quote=False)}</p>"
+            )
         trigger = _plain_text(item.get("trigger"))
         actual = _plain_text(item.get("actual_result"))
         what = " ".join(part for part in (f"When {trigger}." if trigger else "", actual) if part)

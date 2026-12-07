@@ -233,7 +233,7 @@ def public_ledger(ledger: object) -> list[dict]:
             output.append(public)
             continue
 
-        if status == "rejected":
+        if entry.get("status_note") and (status != "rejected" or human_rejection):
             public["status_note"] = _text(entry.get("status_note"), f"{field}.status_note")
 
         location = entry.get("location")
