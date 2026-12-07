@@ -422,6 +422,29 @@ def test_verification_rejects_unknown_finding_id(tmp_path):
         )
 
 
+def test_human_decision_binds_inline_finding_without_review_context(tmp_path):
+    manifest = snapshot(tmp_path)
+    manifest["participant_comments"] = [{
+        "comment_key": "review-comment:802",
+        "author": "reviewer",
+        "author_type": "User",
+        "in_reply_to_id": 801,
+        "parent_finding_id": "F1",
+        "updated_at": "2026-12-07T12:00:00Z",
+    }]
+    ledger = [{"id": "F1", "status": "open"}]
+
+    feedback = evidence.validate_participant_feedback({"participant_feedback": [{
+        "comment_key": "review-comment:802",
+        "disposition": "rejected",
+        "summary": "The endpoint must preserve compatibility.",
+        "reason": "The finding conflicts with the documented compatibility contract.",
+        "human_decision": "rejected",
+    }]}, manifest, ledger)
+
+    assert feedback[0]["decision_target"] == {"finding_id": "F1"}
+
+
 def test_addressed_entries_are_not_re_verified(tmp_path):
     manifest = snapshot(tmp_path)
     report = impact.make_impact_report(manifest, PATCH)
