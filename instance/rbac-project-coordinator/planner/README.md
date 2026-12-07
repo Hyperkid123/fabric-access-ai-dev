@@ -8,22 +8,24 @@ DAG through repository Rehor bots or existing human owners.
 ## Jira setup
 
 1. Describe the project goal on the control ticket's direct parent, which can
-   be an Epic or another supported parent issue. Label the parent with one or
-   more repository keys, for example `repo:insights-rbac` and `repo:rbac-config`.
-   Keys come from the [review repository list](../../rbac-config-review/agent/project-repos.json).
+   be an Epic or another supported parent issue. Existing same-Team tickets
+   under the parent are always included in the plan. Repository labels such as
+   `repo:insights-rbac` and `repo:rbac-config` add implementation context;
+   keys come from the [review repository list](../../rbac-config-review/agent/project-repos.json).
 2. Post `/coord plan` on the existing coordinator control ticket.
    Add optional focus after the command on the same first line, for example
    `/coord plan Focus on rollout and rollback`.
-3. Wait for the scheduled scan. The planner first maps each existing same-Team
+3. Wait for the scheduled scan. The planner maps each existing same-Team
    ticket to a repository using [review-context.yaml](../../rbac-config-review/agent/review-context.yaml),
    ticket evidence, and any supplied answers. The control ticket lists known
-   mappings and asks for missing or ambiguous ones. For missing source context,
-   add the requested `repo:` labels to the Epic. Answer on the control ticket
-   with a new `/coord plan RHCLOUD-123=rbac-config` comment. Affected
-   tickets receive `dev-bot-needs-info` until the revised review resolves them.
-4. Once the repository mapping is complete, the planner reads the selected
-   repository context and declared project documentation. It publishes an
-   approval package on the control ticket with **Questions**,
+   mappings and asks about missing or ambiguous ones. Missing mappings do not
+   stop planning: affected tickets remain human-routed and appear with blocking
+   questions. Add known `repo:` labels to the Epic or answer on the control
+   ticket with a new `/coord plan RHCLOUD-123=rbac-config` comment; a fresh plan
+   then uses that added context.
+4. The planner reads selected repository context and declared documentation
+   when available. It publishes an approval package even when context is
+   incomplete, with **Questions**,
    **Coverage matrix**, and **Diff**, in that order. The package contains the
    versioned YAML plan and its input snapshot.
 
@@ -188,9 +190,12 @@ is required. Jira issue permissions determine which people can comment and
 request coordinator actions. For an older active plan, submit a fresh approval
 to record its verified snapshot before automatic handoff resumes.
 
-If no repo labels and no project documentation can be loaded, the planner
-posts a context-gap comment and does not draft a technical plan. Add project
-documentation to the control ticket and retry.
+If no parent description, existing same-Team tickets, human answers, project
+documentation, or repository context is available, the planner still publishes
+a question-only draft. It does not invent implementation tickets or acceptance
+criteria. Missing repository details on existing tickets become blocking
+questions; every existing ticket stays in a minimal plan and unready work
+remains human-routed until a revised plan resolves those questions.
 
 The Jira connector needs permission to read the parent and comment on the
 control ticket. The existing coordinator preflight checks control ticket

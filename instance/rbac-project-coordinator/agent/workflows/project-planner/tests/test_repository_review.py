@@ -38,7 +38,7 @@ def manifest():
     }
 
 
-def test_unknown_mapping_is_visible_and_blocks_plan(modules, monkeypatch, tmp_path):
+def test_unknown_mapping_is_visible_but_plan_can_continue(modules, monkeypatch, tmp_path):
     planner, _ = modules
     review = {"tickets": [
         {"ticket_id": "RHCLOUD-102", "repository": "rbac-config", "reason": "Config schema change"},
@@ -63,9 +63,17 @@ def test_unknown_mapping_is_visible_and_blocks_plan(modules, monkeypatch, tmp_pa
     body = control["comments"][0]["body"]
     assert "RHCLOUD-102 | rbac-config" in body
     assert "RHCLOUD-103 | Needs human input" in body
-    assert body.endswith("Planner request comment: 504")
-    with pytest.raises(ValueError, match="Resolve all repository questions"):
-        planner.require_repository_review(manifest(), None)
+    assert "planner will still draft a plan" in body
+    assert "Planner request comment: 504" not in body
+    planner.require_repository_review(manifest(), None)
+    plan = {
+        "tickets": [
+            {"id": "RHCLOUD-102", "routing": {"lane": "agent", "repository": "rbac-config"}},
+            {"id": "RHCLOUD-103", "routing": {"lane": "human", "repository": None}},
+        ],
+        "questions": [{"id": "Q-1", "question": "Which repository owns this change?", "ticket_ids": ["RHCLOUD-103"]}],
+    }
+    planner.require_repository_review(manifest(), plan)
 
 
 def test_resolved_mapping_is_required_and_bound_to_plan(modules, monkeypatch, tmp_path):
@@ -90,14 +98,18 @@ def test_resolved_mapping_is_required_and_bound_to_plan(modules, monkeypatch, tm
     assert planner.publish_repository_review(manifest_path, review_path)["status"] == "ready"
     assert planner.publish_repository_review(manifest_path, review_path)["status"] == "ready"
     assert len(control["comments"]) == 1
-    plan = {"tickets": [{"id": "RHCLOUD-102", "routing": {"repository": "insights-rbac"}}]}
+    plan = {"tickets": [
+        {"id": "RHCLOUD-102", "routing": {"lane": "agent", "repository": "insights-rbac"}},
+        {"id": "RHCLOUD-103", "routing": {"lane": "agent", "repository": "rbac-config"}},
+    ], "questions": []}
     with pytest.raises(ValueError, match="differs from the published repository review"):
         planner.require_repository_review(data, plan)
     plan["tickets"][0]["routing"]["repository"] = "rbac-config"
+    plan["tickets"][1]["routing"]["repository"] = "rbac-config"
     planner.require_repository_review(data, plan)
 
 
-def test_missing_epic_repo_label_blocks_review(modules, monkeypatch, tmp_path):
+def test_missing_epic_repo_label_is_reported_but_does_not_stop_plan(modules, monkeypatch, tmp_path):
     planner, _ = modules
     data = manifest()
     review = {"tickets": [
@@ -113,7 +125,7 @@ def test_missing_epic_repo_label_blocks_review(modules, monkeypatch, tmp_path):
     monkeypatch.setattr(planner, "call", lambda _tool, args: control["comments"].append({"id": "602", "body": args["comment"], "author": {"account_id": "jira-bot"}}) or {"id": "602"})
     result = planner.publish_repository_review(manifest_path, review_path)
     assert result["unresolved"] == ["RHCLOUD-102"]
-    assert "Add these repository labels to the Epic" in control["comments"][0]["body"]
+    assert "These known repositories are not selected on the Epic" in control["comments"][0]["body"]
     assert "repo:insights-rbac" in control["comments"][0]["body"]
 
 

@@ -77,7 +77,7 @@ TICKET_PROPOSALS_RE = re.compile(
 )
 COMMAND_HELP_FOOTER = """---
 **Actions:**
-- `/coord plan` — draft or refresh the technical plan. Add an optional focus after the command.
+- `/coord plan` — draft or refresh the plan from the parent description and existing same-Team tickets; repository context adds detail. Missing context becomes blocking questions, not a stop. Add an optional focus after the command.
 - `answer Q-1: <answer>` — record an answer to a planner question. Then run `/coord plan` to incorporate it.
 - `/coord status` — request fresh project status. You can also ask about progress, blockers, or next steps in plain language.
 - `approve all` or `approve D1,D2` — approve the full planner diff or selected changes. Approvals accumulate against the current plan.
