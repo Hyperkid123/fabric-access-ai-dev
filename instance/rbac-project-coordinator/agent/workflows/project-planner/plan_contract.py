@@ -224,7 +224,10 @@ def validate_plan(plan: dict, manifest: dict) -> list[str]:
                 errors.append(f"{ticket_id} references unknown criterion {cid}")
 
     missing_existing = existing - set(tickets_by_id)
-    unknown_existing = {key for key in tickets_by_id if JIRA_ID_RE.fullmatch(key)} - existing
+    unknown_existing = {
+        key for key in tickets_by_id
+        if JIRA_ID_RE.fullmatch(key) and not PROPOSAL_ID_RE.fullmatch(key)
+    } - existing
     if missing_existing:
         errors.append("plan omits current Jira tickets: " + ", ".join(sorted(missing_existing)))
     if unknown_existing:

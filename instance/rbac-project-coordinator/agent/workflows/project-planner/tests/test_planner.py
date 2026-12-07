@@ -394,6 +394,61 @@ def test_legacy_build_to_publish_context_gap(planner, coordinator, jira, monkeyp
     assert f"{coordinator.PLANNER_RECEIPT} 504" in posted[0]["comment"]
 
 
+def test_plan_validator_accepts_proposed_work_with_empty_ticket_inventory(planner):
+    contract = importlib.import_module("plan_contract")
+    manifest = {
+        "plan_version": 1,
+        "parent": {"key": "RHCLOUD-100"},
+        "ticket_snapshot_hash": "empty-inventory-hash",
+        "implementation_tickets": [],
+        "available_repositories": ["rbac-config"],
+        "context_available": True,
+    }
+    plan = {
+        "schema_version": 1,
+        "plan_version": 1,
+        "epic_key": "RHCLOUD-100",
+        "input_snapshot_hash": "empty-inventory-hash",
+        "project_goal": "Add the requested RBAC endpoint behavior.",
+        "technical_design": "Implement the endpoint in the RBAC management API.",
+        "criteria": [{
+            "id": "AC-1",
+            "text": "The requested endpoint behavior is available.",
+            "origin": "explicit",
+            "status": "gap",
+        }],
+        "tickets": [{
+            "id": "P-1",
+            "action": "create",
+            "summary": "Implement the endpoint behavior",
+            "description": "Add the requested endpoint behavior to the management API.",
+            "definition_of_done": ["The endpoint behavior is implemented."],
+            "verification": ["Run the focused management API checks."],
+            "touched_modules": ["rbac.management"],
+            "dependencies": [],
+            "routing": {"lane": "agent", "repository": "rbac-config"},
+            "criterion_ids": ["AC-1"],
+            "readiness": {
+                "clear_goal": True,
+                "verifiable_done": True,
+                "one_pr_scope": True,
+                "touched_modules_known": True,
+                "dependencies_known": True,
+            },
+        }],
+        "questions": [],
+        "assumptions": [],
+        "diff": [{
+            "id": "D1",
+            "ticket_id": "P-1",
+            "operation": "create",
+            "summary": "Create endpoint implementation ticket",
+        }],
+    }
+
+    assert contract.validate_plan(plan, manifest) == []
+
+
 def test_legacy_request_uses_deployment_settings_and_checks_parent(planner, jira, monkeypatch):
     _, tmp_path = jira
     settings_path(tmp_path).write_text(json.dumps({**legacy_settings(), "docs_base": "https://github.com/ignored/docs"}))
