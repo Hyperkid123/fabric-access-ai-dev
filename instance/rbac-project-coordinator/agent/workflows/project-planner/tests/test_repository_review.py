@@ -109,7 +109,7 @@ def test_resolved_mapping_is_required_and_bound_to_plan(modules, monkeypatch, tm
     planner.require_repository_review(data, plan)
 
 
-def test_missing_epic_repo_label_is_reported_but_does_not_stop_plan(modules, monkeypatch, tmp_path):
+def test_missing_repo_label_is_reported_but_does_not_stop_plan(modules, monkeypatch, tmp_path):
     planner, _ = modules
     data = manifest()
     review = {"tickets": [
@@ -125,8 +125,42 @@ def test_missing_epic_repo_label_is_reported_but_does_not_stop_plan(modules, mon
     monkeypatch.setattr(planner, "call", lambda _tool, args: control["comments"].append({"id": "602", "body": args["comment"], "author": {"account_id": "jira-bot"}}) or {"id": "602"})
     result = planner.publish_repository_review(manifest_path, review_path)
     assert result["unresolved"] == ["RHCLOUD-102"]
-    assert "These known repositories are not selected on the Epic" in control["comments"][0]["body"]
+    assert "Repository context is not loaded for these mappings" in control["comments"][0]["body"]
+    assert "Add each label to the control ticket, parent Epic, or affected child ticket" in control["comments"][0]["body"]
     assert "repo:insights-rbac" in control["comments"][0]["body"]
+
+
+def test_repo_labels_on_control_and_child_resolve_mappings(modules, monkeypatch, tmp_path):
+    planner, _ = modules
+    data = manifest()
+    data["parent"]["repo_labels"] = []
+    data["control"] = {"repo_labels": ["repo:insights-rbac"]}
+    data["implementation_tickets"][0]["repo_labels"] = ["repo:rbac-config"]
+    review = {"tickets": [
+        {"ticket_id": "RHCLOUD-102", "repository": "rbac-config", "reason": "Child label and code fit the configuration repository"},
+        {"ticket_id": "RHCLOUD-103", "repository": "insights-rbac", "reason": "Control ticket label and code fit the RBAC service"},
+    ]}
+    manifest_path, review_path = tmp_path / "manifest.json", tmp_path / "review.yaml"
+    manifest_path.write_text(json.dumps(data))
+    review_path.write_text(yaml.safe_dump(review))
+    control = {"key": "RHCLOUD-101", "comments": []}
+    monkeypatch.setattr(planner, "current_manifest_request", lambda _: {"parent": {"key": "RHCLOUD-100"}})
+    monkeypatch.setattr(planner, "get_issue", lambda *_args, **_kwargs: control)
+
+    def post(_tool, args):
+        control["comments"].append({"id": "603", "body": args["comment"], "author": {"account_id": "jira-bot"}})
+        return {"id": "603"}
+
+    monkeypatch.setattr(planner, "call", post)
+    result = planner.publish_repository_review(manifest_path, review_path)
+    assert result["status"] == "ready"
+    assert result["unresolved"] == []
+
+    plan = {"tickets": [
+        {"id": "RHCLOUD-102", "routing": {"lane": "agent", "repository": "rbac-config"}},
+        {"id": "RHCLOUD-103", "routing": {"lane": "agent", "repository": "insights-rbac"}},
+    ], "questions": []}
+    planner.require_repository_review(data, plan)
 
 
 def test_repository_review_rejects_invalid_or_missing_tickets(modules):
