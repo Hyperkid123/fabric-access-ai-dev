@@ -8,9 +8,9 @@ import hashlib
 import json
 import os
 import re
-import sys
 from pathlib import Path
 
+from memory_tools import resolve_memory_tools
 from post_review import load_comment_links, resolve_finding_links
 from publication_artifacts import (
     ARTIFACT_PATHS,
@@ -20,7 +20,9 @@ from publication_artifacts import (
     digest,
 )
 from public_comment_safety import ensure_public_content
-from review_ledger import decode_body
+from publication_artifacts import ArtifactError, validate_bundle
+from review_ledger import append_to_body
+from task_document_state import store_state
 
 
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
@@ -31,17 +33,6 @@ def load_json(path: Path, description: str) -> object:
         return json.loads(path.read_text())
     except (OSError, json.JSONDecodeError) as exc:
         raise ValueError(f"Could not read {description}: {exc}") from exc
-
-
-def resolve_memory_tools():
-    home = os.environ.get("HOME")
-    if home:
-        sys.path.insert(0, str(Path(home) / "app"))
-    try:
-        from bot.memory_mcp import memory_call, memory_cleanup
-    except ImportError as exc:
-        raise RuntimeError(f"Bot Memory MCP client is unavailable: {exc}") from exc
-    return memory_call, memory_cleanup
 
 
 def persist(task_key: str, publication_path: Path, pending_state_path: Path,
@@ -84,11 +75,30 @@ def persist(task_key: str, publication_path: Path, pending_state_path: Path,
     links = load_comment_links(comment_links_path)
     if comment_links_path is not None:
         body = resolve_finding_links(body, links)
-    payload = decode_body(body, repo, pr)
-    if payload.get("head_sha") != head or payload.get("base_sha") != base:
-        raise ValueError("Prepared body ledger SHAs do not match pending state")
-    if update_count != payload.get("update_count"):
-        raise ValueError("Prepared body ledger count does not match pending state")
+    ledger_path = state.get("ledger_path")
+    if not isinstance(ledger_path, str) or not ledger_path:
+        raise ValueError("Pending state must name the validated ledger_path")
+    ledger = load_json(Path(ledger_path), "validated review ledger")
+    if not isinstance(ledger, list):
+        raise ValueError("Validated review ledger must be an array")
+    risk_path = state.get("risk_assessment_path")
+    risk_assessment = load_json(Path(risk_path), "validated risk assessment") if isinstance(risk_path, str) and risk_path else None
+    if isinstance(risk_assessment, dict):
+        risk_assessment["stale"] = (
+            risk_assessment.get("head_sha") != head or risk_assessment.get("base_sha") != base
+        )
+    append_to_body(body, repo, pr, head, base, update_count, ledger)
+    review_state = {
+        "schema_version": 1,
+        "task_key": task_key,
+        "repo": repo,
+        "pr": pr,
+        "head_sha": head,
+        "base_sha": base,
+        "update_count": update_count,
+        "findings": ledger,
+        "risk_assessment": risk_assessment,
+    }
     ensure_public_content(canonical(publication), "Pending publication JSON")
     artifacts = collect_cycle_artifacts(state, pending_state_path, repo, pr, head, base)
     combined_bytes = len(canonical(publication).encode("utf-8"))
@@ -116,7 +126,9 @@ def persist(task_key: str, publication_path: Path, pending_state_path: Path,
     memory_call, memory_cleanup = resolve_memory_tools()
     try:
         current = memory_call("task_get", {"external_key": task_key, "source_type": "github"})
-        if not isinstance(current, dict):
+        instance_id = os.environ.get("BOT_INSTANCE_ID", "")
+        if (not isinstance(current, dict) or not instance_id
+                or current.get("instance_id") != instance_id):
             raise RuntimeError("Bot Memory task_get failed or the review task does not exist")
         if current.get("status") == "paused":
             raise RuntimeError("Review task is paused; pending publication was not changed")
@@ -137,17 +149,21 @@ def persist(task_key: str, publication_path: Path, pending_state_path: Path,
                 raise RuntimeError("A different or incomplete pending publication must be recovered first")
             if existing.get("publication_sha256") != digest(existing_publication):
                 raise RuntimeError("Existing pending publication digest does not match its prepared JSON")
-            existing_payload = decode_body(existing_body, repo, pr)
-            if existing_payload != payload:
-                raise RuntimeError("Existing pending publication has a different review ledger")
+            append_to_body(existing_body, repo, pr, head, base, update_count, ledger)
             if existing_body != body:
                 if comment_links_path is None or resolve_finding_links(existing_body, links) != body:
                     raise RuntimeError("Pending body can only be refreshed with its matching inline-comment links")
             existing_bundle = existing.get("publication_artifacts")
-            existing_artifacts = existing_bundle.get("artifacts") if isinstance(existing_bundle, dict) else None
+            try:
+                existing_artifacts = validate_bundle(existing_bundle, repo, pr, head, base)
+            except ArtifactError as error:
+                raise RuntimeError("Existing pending publication has invalid recovery artifacts") from error
             new_artifacts = artifacts.get("artifacts")
-            if not isinstance(existing_artifacts, dict) or not isinstance(new_artifacts, dict):
+            if not isinstance(new_artifacts, dict):
                 raise RuntimeError("Existing pending publication has no recoverable artifact bundle")
+            if (existing_artifacts["ledger"] != ledger
+                    or existing_artifacts["risk_assessment"] != risk_assessment):
+                raise RuntimeError("Existing pending publication differs from the validated task document state")
             stable_names = set(new_artifacts) - {"comment_links"}
             if any(existing_artifacts.get(name) != new_artifacts.get(name) for name in stable_names):
                 raise RuntimeError("Pending publication artifacts changed after preparation")
@@ -159,6 +175,8 @@ def persist(task_key: str, publication_path: Path, pending_state_path: Path,
             new_links = new_artifacts.get("comment_links")
             if old_links is not None and old_links != new_links:
                 raise RuntimeError("Pending inline-comment links changed after they were recorded")
+
+        saved_document = store_state(task_key, repo, pr, review_state)
 
         if existing != pending or current_metadata.get("publication_blocker") is not None:
             updated = memory_call("task_update", {
@@ -173,7 +191,7 @@ def persist(task_key: str, publication_path: Path, pending_state_path: Path,
                 raise RuntimeError("Bot Memory task_update failed; see the MCP error above")
 
         saved = memory_call("task_get", {"external_key": task_key, "source_type": "github"})
-        if (not isinstance(saved, dict)
+        if (not isinstance(saved, dict) or saved.get("instance_id") != instance_id
                 or saved.get("status") in {"paused", "archived"}):
             raise RuntimeError("Could not verify pending publication after task update")
         saved_metadata = saved.get("metadata")
@@ -186,6 +204,8 @@ def persist(task_key: str, publication_path: Path, pending_state_path: Path,
     return {
         "persisted": True,
         "task_key": task_key,
+        "task_document_id": saved_document["id"],
+        "task_document_revision": saved_document["revision"],
         "head_sha": head,
         "base_sha": base,
         "body_chars": len(body),

@@ -1,0 +1,354 @@
+#!/usr/bin/env python3
+"""Schema and semantic validation for Coordinator planner task documents."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+from pathlib import Path
+
+from memory_tools import resolve_memory_tools
+
+DOC_NAME = "planner-plan-v1"
+SCHEMA_PATH = Path(__file__).parent / "schemas" / "planner-plan.schema.json"
+KEY_RE = re.compile(r"^[A-Z][A-Z0-9_]*-[1-9][0-9]*$")
+COMMENT_ID_RE = re.compile(r"^[1-9][0-9]*$")
+
+
+class TaskDocumentError(RuntimeError):
+    """Planner task document is absent, invalid, or could not be persisted safely."""
+
+
+def snapshot_digest(snapshot: dict) -> str:
+    raw = json.dumps(snapshot, sort_keys=True, default=str, separators=(",", ":"))
+    return hashlib.sha256(raw.encode()).hexdigest()
+
+
+def _validate_repository_review(record: object, *, published: bool = False) -> dict:
+    if not isinstance(record, dict):
+        raise TaskDocumentError("Planner repository review must be an object")
+    manifest = record["validation_manifest"]
+    if (
+        record["plan_version"] != manifest["plan_version"]
+        or record["ticket_snapshot_hash"] != manifest["ticket_snapshot_hash"]
+        or record["ticket_snapshot_hash"] != snapshot_digest(record["ticket_snapshot"])
+    ):
+        raise TaskDocumentError("Planner repository review snapshot or version is inconsistent")
+    expected = {item["key"] for item in manifest["implementation_tickets"]}
+    if set(record["ticket_snapshot"]) != expected:
+        raise TaskDocumentError("Planner repository review and ticket snapshot cover different Jira tickets")
+    if record["comment_id"] is None and published:
+        raise TaskDocumentError("Published planner repository review needs a Jira comment receipt")
+    if not isinstance(record["request_id"], str) or not re.fullmatch(r"[0-9a-f]{64}", record["request_id"]):
+        raise TaskDocumentError("Planner repository review request ID is invalid")
+
+    from repository_review import validate_review
+
+    review = {"tickets": record["tickets"]}
+    errors = validate_review(review, {
+        "implementation_tickets": manifest["implementation_tickets"],
+        "available_repositories": manifest["available_repositories"],
+    })
+    if errors:
+        raise TaskDocumentError("Planner repository review failed semantic validation: " + "; ".join(errors[:8]))
+    hints = set(record["repository_label_hints"])
+    unresolved = sorted({
+        item["ticket_id"] for item in record["tickets"]
+        if item["repository"] is None or f"repo:{item['repository']}" not in hints
+    })
+    if record["needs_info"] != unresolved:
+        raise TaskDocumentError("Planner repository review needs_info does not match its mappings and labels")
+    return record
+
+
+def validate_state(value: object, control_key: str, parent_key: str | None = None) -> dict:
+    try:
+        from jsonschema import Draft202012Validator
+    except ImportError as exc:
+        raise TaskDocumentError("JSON Schema validator is unavailable; planner state was not stored") from exc
+    if not isinstance(value, dict):
+        raise TaskDocumentError("Planner task state must be a JSON object")
+    schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
+    errors = sorted(
+        Draft202012Validator(schema).iter_errors(value),
+        key=lambda error: tuple(str(part) for part in error.absolute_path),
+    )
+    if errors:
+        first = errors[0]
+        path = ".".join(str(part) for part in first.absolute_path) or "$"
+        raise TaskDocumentError(f"Planner task state failed JSON Schema at {path} (rule: {first.validator})")
+
+    if value["task_key"] != control_key or value["control_key"] != control_key:
+        raise TaskDocumentError("Planner task document identity does not match its Jira control ticket")
+    if parent_key is not None and value["parent_key"] != parent_key:
+        raise TaskDocumentError("Planner task document parent no longer matches the Jira control ticket")
+    if value["parent_key"] != value["validation_manifest"]["parent"]["key"]:
+        raise TaskDocumentError("Planner task document parent does not match its validation manifest")
+    manifest = value["validation_manifest"]
+    if (
+        value["plan_version"] != manifest["plan_version"]
+        or value["input_snapshot_hash"] != manifest["ticket_snapshot_hash"]
+        or value["input_snapshot_hash"] != snapshot_digest(value["ticket_snapshot"])
+    ):
+        raise TaskDocumentError("Planner task document version or ticket snapshot hashes are inconsistent")
+    snapshot_keys = set(value["ticket_snapshot"])
+    implementation_keys = {
+        item["key"] for item in manifest["implementation_tickets"]
+    }
+    if snapshot_keys != implementation_keys:
+        raise TaskDocumentError("Planner validation manifest and ticket snapshot cover different Jira tickets")
+    if value["status"] == "mapping":
+        if value["plan"] is not None or value["repository_review"] is not None:
+            raise TaskDocumentError("Repository-mapping state cannot contain a plan")
+        pending = _validate_repository_review(value["pending_repository_review"])
+        if (
+            pending["request_comment_id"] != value["request_comment_id"]
+            or pending["plan_version"] != value["plan_version"]
+            or pending["ticket_snapshot_hash"] != value["input_snapshot_hash"]
+            or pending["validation_manifest"] != manifest
+            or pending["ticket_snapshot"] != value["ticket_snapshot"]
+        ):
+            raise TaskDocumentError("Repository-mapping state and pending review do not match")
+    else:
+        plan = value["plan"]
+        if (
+            value["plan_version"] != plan["plan_version"]
+            or value["input_snapshot_hash"] != plan["input_snapshot_hash"]
+        ):
+            raise TaskDocumentError("Planner plan version or ticket snapshot hash is inconsistent")
+        if plan["epic_key"] != value["parent_key"]:
+            raise TaskDocumentError("Planner plan Epic does not match the task document parent")
+        review = _validate_repository_review(value["repository_review"], published=True)
+        if (
+            review["request_comment_id"] != value["request_comment_id"]
+            or review["plan_version"] != value["plan_version"]
+            or review["ticket_snapshot_hash"] != value["input_snapshot_hash"]
+            or review["validation_manifest"] != manifest
+            or review["ticket_snapshot"] != value["ticket_snapshot"]
+        ):
+            raise TaskDocumentError("Planner plan and repository review do not match")
+        # The JSON Schema checks shape; this contract checks cross-field planning
+        # rules: proposal IDs, dependencies, readiness, routing, criteria, and graph.
+        planner_dir = Path(__file__).parent
+        import sys
+        if str(planner_dir) not in sys.path:
+            sys.path.insert(0, str(planner_dir))
+        from plan_contract import validate_plan
+
+        contract_errors = validate_plan(plan, manifest)
+        if contract_errors:
+            raise TaskDocumentError("Planner plan failed semantic validation: " + "; ".join(contract_errors[:8]))
+    previous_review = value.get("previous_repository_review")
+    if previous_review is not None:
+        _validate_repository_review(previous_review, published=True)
+    pending_review = value.get("pending_repository_review")
+    if pending_review is not None and value["status"] != "mapping":
+        pending = _validate_repository_review(pending_review)
+        if value["status"] != "published":
+            raise TaskDocumentError("Only a published plan can keep a pending repository review")
+        if (
+            pending["request_comment_id"] == value["request_comment_id"]
+            or pending["plan_version"] != value["plan_version"] + 1
+        ):
+            raise TaskDocumentError("Pending repository review must belong to the next planner request")
+    if value["status"] == "published" and not COMMENT_ID_RE.fullmatch(value["published_comment_id"]):
+        raise TaskDocumentError("Published planner state needs a valid Jira comment ID")
+    review_workflow = Path(__file__).resolve().parents[5] / "instance" / "rbac-config-review" / "agent" / "workflows" / "review-only"
+    if str(review_workflow) not in sys.path:
+        sys.path.insert(0, str(review_workflow))
+    from public_comment_safety import ensure_public_content
+
+    ensure_public_content(json.dumps(value, ensure_ascii=False), "Stored planner state")
+    return value
+
+
+def _memory_task(memory_call, control_key: str) -> tuple[dict, list[dict]]:
+    instance_id = os.environ.get("BOT_INSTANCE_ID", "")
+    if not instance_id:
+        raise TaskDocumentError("BOT_INSTANCE_ID is required for planner task documents")
+    task = memory_call("task_get", {"external_key": control_key, "source_type": "jira"})
+    if (
+        not isinstance(task, dict)
+        or task.get("external_key") != control_key
+        or task.get("source_type") != "jira"
+        or task.get("instance_id") != instance_id
+    ):
+        raise TaskDocumentError("Selected Coordinator task is unavailable or owned by another instance")
+    documents = memory_call("task_document_list", {"external_key": control_key, "source_type": "jira"})
+    if not isinstance(documents, list) or any(not isinstance(item, dict) for item in documents):
+        raise TaskDocumentError("Bot Memory could not list Coordinator task documents")
+    return task, documents
+
+
+def ensure_task_record(control_key: str, title: str, parent_key: str) -> dict:
+    """Create the planner's Bot Memory task on first use, without duplicating it."""
+    instance_id = os.environ.get("BOT_INSTANCE_ID", "")
+    if not instance_id:
+        raise TaskDocumentError("BOT_INSTANCE_ID is required for planner task documents")
+    if not KEY_RE.fullmatch(control_key) or not KEY_RE.fullmatch(parent_key):
+        raise TaskDocumentError("Planner task identity must use Jira issue keys")
+
+    memory_call, cleanup = resolve_memory_tools()
+    try:
+        task = memory_call("task_get", {"external_key": control_key, "source_type": "jira"})
+        if task is None:
+            capacity = memory_call("task_check_capacity", {"instance_id": instance_id})
+            if not isinstance(capacity, dict) or type(capacity.get("has_capacity")) is not bool:
+                raise TaskDocumentError("Bot Memory returned an invalid task capacity response")
+            if not capacity["has_capacity"]:
+                raise TaskDocumentError("Coordinator task capacity is full; no planner task was created")
+            try:
+                task = memory_call("task_add", {
+                    "external_key": control_key,
+                    "source_type": "jira",
+                    "instance_id": instance_id,
+                    "repo": "coordinator",
+                    "branch": "n/a",
+                    "title": title.strip() or control_key,
+                    "summary": "Drafting or updating the validated project plan",
+                    "status": "in_progress",
+                    "category": "grooming",
+                    "metadata": {
+                        "parent_key": parent_key,
+                        "last_step": "planner_request_received",
+                        "next_step": "build_planner_context",
+                    },
+                })
+            except Exception:
+                # A concurrent planner may have claimed the same control ticket
+                # after our initial lookup. Re-read and accept only that exact
+                # same-instance task; otherwise preserve the original failure.
+                task = memory_call("task_get", {"external_key": control_key, "source_type": "jira"})
+                if task is None:
+                    raise
+
+        if (not isinstance(task, dict) or task.get("external_key") != control_key
+                or task.get("source_type") != "jira" or task.get("instance_id") != instance_id):
+            raise TaskDocumentError("Selected Coordinator task is unavailable or owned by another instance")
+        return task
+    finally:
+        cleanup()
+
+
+def read_state(control_key: str, parent_key: str | None = None) -> dict | None:
+    memory_call, cleanup = resolve_memory_tools()
+    try:
+        _task, documents = _memory_task(memory_call, control_key)
+        if not any(item.get("name") == DOC_NAME for item in documents):
+            return None
+        result = memory_call("task_document_get", {
+            "external_key": control_key,
+            "name": DOC_NAME,
+            "source_type": "jira",
+        })
+        if not isinstance(result, dict) or result.get("name") != DOC_NAME:
+            raise TaskDocumentError("Bot Memory could not read the Coordinator task document")
+        state = validate_state(result.get("data"), control_key, parent_key)
+        return {"id": result.get("id"), "revision": result.get("revision"), "data": state}
+    finally:
+        cleanup()
+
+
+def store_state(control_key: str, state: object) -> dict:
+    value = validate_state(state, control_key)
+    memory_call, cleanup = resolve_memory_tools()
+    try:
+        _task, documents = _memory_task(memory_call, control_key)
+        current_meta = next((item for item in documents if item.get("name") == DOC_NAME), None)
+        if current_meta is None:
+            saved = memory_call("task_document_create", {
+                "external_key": control_key,
+                "name": DOC_NAME,
+                "source_type": "jira",
+                "data": value,
+            })
+        else:
+            current = memory_call("task_document_get", {
+                "external_key": control_key,
+                "name": DOC_NAME,
+                "source_type": "jira",
+            })
+            if not isinstance(current, dict) or not isinstance(current.get("data"), dict):
+                raise TaskDocumentError("Existing Coordinator task document cannot be read safely")
+            previous = validate_state(current["data"], control_key)
+            if value["plan_version"] < previous["plan_version"]:
+                raise TaskDocumentError("Planner task document plan_version cannot move backwards")
+            if value["plan_version"] > previous["plan_version"] + 1:
+                raise TaskDocumentError("Planner task document plan_version cannot skip a request")
+            if value["plan_version"] == previous["plan_version"] and value != previous:
+                allowed_publish = (
+                    previous["status"] == "prepared"
+                    and value["status"] == "published"
+                    and previous["request_comment_id"] == value["request_comment_id"]
+                    and previous["plan"] == value["plan"]
+                    and previous["input_snapshot_hash"] == value["input_snapshot_hash"]
+                    and previous["repository_review"] == value["repository_review"]
+                    and previous["previous_repository_review"] == value["previous_repository_review"]
+                    and previous["pending_repository_review"] is None
+                    and value["pending_repository_review"] is None
+                )
+                pending_added = (
+                    previous["status"] in {"mapping", "published"}
+                    and {key: item for key, item in previous.items() if key != "pending_repository_review"}
+                    == {key: item for key, item in value.items() if key != "pending_repository_review"}
+                    and previous["pending_repository_review"] is None
+                    and isinstance(value["pending_repository_review"], dict)
+                    and value["pending_repository_review"]["comment_id"] is None
+                )
+                pending_receipt = (
+                    previous["pending_repository_review"] is not None
+                    and value["pending_repository_review"] is not None
+                    and {key: item for key, item in previous["pending_repository_review"].items() if key != "comment_id"}
+                    == {key: item for key, item in value["pending_repository_review"].items() if key != "comment_id"}
+                    and previous["pending_repository_review"]["comment_id"] is None
+                    and value["pending_repository_review"]["comment_id"] is not None
+                    and {key: item for key, item in previous.items() if key != "pending_repository_review"}
+                    == {key: item for key, item in value.items() if key != "pending_repository_review"}
+                )
+                initial_mapping_complete = (
+                    previous["status"] == "mapping"
+                    and value["status"] == "prepared"
+                    and previous["request_comment_id"] == value["request_comment_id"]
+                    and previous["pending_repository_review"] is not None
+                    and previous["pending_repository_review"]["comment_id"] is not None
+                    and value["repository_review"] == previous["pending_repository_review"]
+                    and value["previous_repository_review"] == previous["previous_repository_review"]
+                    and value["pending_repository_review"] is None
+                )
+                if not (allowed_publish or pending_added or pending_receipt or initial_mapping_complete):
+                    raise TaskDocumentError("Planner state cannot change within an existing plan version")
+            elif value["plan_version"] == previous["plan_version"] + 1:
+                pending = previous.get("pending_repository_review")
+                allowed_new_plan = (
+                    previous["status"] == "published"
+                    and value["status"] == "prepared"
+                    and isinstance(pending, dict)
+                    and pending["comment_id"] is not None
+                    and value["repository_review"] == pending
+                    and value["previous_repository_review"] == previous["repository_review"]
+                    and value["pending_repository_review"] is None
+                    and value["request_comment_id"] == pending["request_comment_id"]
+                    and value["plan_version"] == pending["plan_version"]
+                )
+                if not allowed_new_plan:
+                    raise TaskDocumentError("A new planner version must consume its published repository review")
+            if previous == value:
+                return {"stored": True, "id": current.get("id"), "revision": current.get("revision"), "unchanged": True}
+            saved = memory_call("task_document_update", {
+                "external_key": control_key,
+                "name": DOC_NAME,
+                "source_type": "jira",
+                "data": value,
+                "expected_id": current.get("id"),
+                "expected_revision": current.get("revision"),
+            })
+        if not isinstance(saved, dict) or saved.get("name") != DOC_NAME:
+            raise TaskDocumentError("Bot Memory did not confirm the Coordinator task document write")
+        stored = validate_state(saved.get("data"), control_key)
+        if stored != value:
+            raise TaskDocumentError("Stored Coordinator task document differs from the validated input")
+        return {"stored": True, "id": saved.get("id"), "revision": saved.get("revision"), "unchanged": False}
+    finally:
+        cleanup()

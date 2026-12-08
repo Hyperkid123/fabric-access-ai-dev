@@ -108,7 +108,7 @@ creates proposed tickets, refines or splits existing tickets, removes approved
 out-of-scope tickets from the Epic without deleting them, writes Definition
 of Done and verification, adds `blocks` links, and sets routing labels. New
 proposal IDs use `P-N`; their Jira tickets retain a `plan-ticket:P-N` label so
-the local plan can be reconstructed from Jira.
+applied proposal IDs can be matched to Jira tickets.
 
 `dev-bot-needs-info` marks Epic tickets named by blocking questions. The
 coordinator applies the label after publication and removes it once a revised
@@ -118,12 +118,15 @@ configured implementation label only when it dispatches agent work.
 
 ## Jira source of truth
 
-The Jira Epic, control ticket, child issues, links, labels, approvals, and
-progress comments are canonical. The full YAML plan, plan version, input hash,
-questions, and approval history live in the control ticket comments. A local
-`plan.vN.yaml`, cache, or memory task can be discarded and rebuilt from Jira.
-The coordinator re-reads Jira each cycle and replans when scope or planning
-inputs change after approval.
+Jira is canonical for the Epic, control ticket, child issues, links, labels,
+approvals, and progress comments. The validated `planner-plan-v1` Bot Memory
+task document stores the structured plan, repository mappings, version, input
+hash, questions, and assumptions. Jira comments carry readable plan and
+repository-review summaries with request receipts, not YAML or JSON. Local
+`plan.vN.yaml` and `repository-review.yaml` files are temporary drafts. The
+coordinator re-reads Jira each cycle and replans when scope or planning inputs
+change after approval. If an existing task has no planner document, do not
+rebuild it from old comments; ask for a fresh `PLANNER: /coord plan` request.
 
 ## Project documentation
 

@@ -459,21 +459,6 @@ def planner_receipt(comment: dict) -> str | None:
     return marker[1] if marker else None
 
 
-def planner_coordination(comment: dict) -> dict | None:
-    """Read the planner's machine-readable Jira label assignments."""
-    body = comment_body(comment)
-    if not planner_receipt(comment) or not body.splitlines()[0].strip().casefold().startswith(PLANNER_HEADING.casefold()):
-        return None
-    match = re.search(r"```planner-coordination\s*(.*?)\s*```", body, re.IGNORECASE | re.DOTALL)
-    if not match:
-        return None
-    try:
-        proposal = json.loads(match[1])
-    except json.JSONDecodeError:
-        return None
-    return proposal if isinstance(proposal, dict) else None
-
-
 def is_coordination_feedback(comment: dict) -> bool:
     return bool(
         jira_author_id(comment)
@@ -744,22 +729,80 @@ def assignee_identity(assignee: object) -> str:
 def current_planner_plan(
     control: dict, children: list[dict], team_field_id: str, repository_names: set[str],
 ) -> dict:
-    """Return the newest planner assignment block and whether it covers current tickets."""
+    """Read the validated planner task document and compare it with live Jira."""
     expected_tickets = {key_of(item) for item in children}
     current_hash = ticket_plan_digest(planner_ticket_snapshot(children, team_field_id))
     items = comments(control)
-    for comment in reversed(items):
-        if not planner_receipt(comment):
-            continue
-        proposal = planner_coordination(comment)
-        if proposal is None:
-            return {
-                "comment_id": str(comment.get("id") or ""),
-                "assignments": {},
-                "current": False,
-                "input_snapshot_hash": None,
-                "current_snapshot_hash": current_hash,
-            }
+    planner_dir = Path(__file__).resolve().parents[1] / "project-planner"
+    if str(planner_dir) not in sys.path:
+        sys.path.insert(0, str(planner_dir))
+    from task_document_state import read_state
+
+    stored = read_state(key_of(control), parent_key(control))
+    if stored is None or stored["data"].get("status") != "published":
+        return {
+            "comment_id": None,
+            "assignments": {},
+            "current": False,
+            "input_snapshot_hash": None,
+            "current_snapshot_hash": current_hash,
+            "plan_version": None,
+            "diff": [],
+            "questions": [],
+            "question_resolutions": [],
+            "assumptions": [],
+            "tickets": [],
+        }
+    state = stored["data"]
+    plan = state["plan"]
+    plan_comment_id = str(state.get("published_comment_id") or "")
+    associated = [
+        item for item in items
+        if str(item.get("id") or "") == plan_comment_id
+        and planner_receipt(item) == state["request_comment_id"]
+    ]
+    if len(associated) != 1:
+        return {
+            "comment_id": plan_comment_id or None,
+            "assignments": {},
+            "current": False,
+            "input_snapshot_hash": None,
+            "current_snapshot_hash": current_hash,
+            "plan_version": None,
+            "diff": [],
+            "questions": [],
+            "question_resolutions": [],
+            "assumptions": [],
+            "tickets": [],
+        }
+    plan_tickets = plan.get("tickets", [])
+    plan_ids = {str(item.get("id") or "") for item in plan_tickets if isinstance(item, dict)}
+    from plan_contract import compatibility_assignments
+
+    assignments = compatibility_assignments(plan, plan_ids)
+    planned_by_id = {
+        str(item.get("id") or ""): item for item in plan_tickets if isinstance(item, dict)
+    }
+    for plan_id, assignment in assignments.items():
+        ticket = planned_by_id.get(plan_id, {})
+        assignment.update({
+            "dependencies": ticket.get("dependencies", []),
+            "criterion_ids": ticket.get("criterion_ids", []),
+            "definition_of_done": ticket.get("definition_of_done", []),
+            "touched_modules": ticket.get("touched_modules", []),
+        })
+    proposal = {
+        "input_snapshot_hash": state["input_snapshot_hash"],
+        "input_ticket_snapshot": state["ticket_snapshot"],
+        "ticket_assignments": assignments,
+        "plan_version": state["plan_version"],
+        "diff": plan.get("diff", []),
+        "questions": plan.get("questions", []),
+        "question_resolutions": plan.get("question_resolutions", []),
+        "assumptions": plan.get("assumptions", []),
+        "tickets": plan_tickets,
+    }
+    for comment in associated:
         plan_comment_id = str(comment.get("id") or "")
         plan_digest = ticket_plan_digest(proposal)
         applying = plan_application_started(items, plan_comment_id, plan_digest)

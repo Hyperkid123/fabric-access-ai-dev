@@ -174,7 +174,7 @@ def publish(repo: str, pr: int, head: str, base: str, publication: Path,
 def prepare_publication(repo: str, pr: int, head: str, base: str,
                         publication: Path, ledger_path: Path,
                         comment_links: Path | None = None) -> dict:
-    """Embed the ledger before pending-publication state is recorded."""
+    """Validate the visible body against the ledger without embedding state."""
     data = json.loads(publication.read_text())
     body = data.get("body") if isinstance(data, dict) else None
     if not isinstance(body, str):
@@ -205,9 +205,9 @@ def main() -> None:
     parser.add_argument("--comment-links", type=Path,
                         help="Finding comment URLs created or found by post_inline_comments.py")
     parser.add_argument("--ledger", type=Path, required=True,
-                        help="Validated ledger to embed in the status review for future cycles")
+                        help="Validated task-document ledger used to check the visible status body")
     parser.add_argument("--prepare-only", action="store_true",
-                        help="Embed the ledger in the publication file without posting to GitHub")
+                        help="Prepare the human-readable publication without posting to GitHub")
     args = parser.parse_args()
     try:
         if args.prepare_only:
