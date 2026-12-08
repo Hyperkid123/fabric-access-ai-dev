@@ -186,6 +186,24 @@ def value(issue: dict, field: str):
     return fields(issue).get(field, issue.get(field))
 
 
+def acceptance_criteria_fields(issue: dict) -> list[dict]:
+    """Return Jira fields explicitly named Acceptance Criteria or AC."""
+    issue_fields = fields(issue)
+    names = issue.get("names")
+    names = names if isinstance(names, dict) else {}
+    result = []
+    for field_key in sorted(issue_fields, key=str):
+        display_name = names.get(field_key) or field_key
+        normalized_name = re.sub(r"[^a-z0-9]+", "", str(display_name).casefold())
+        if normalized_name != "ac" and not normalized_name.startswith("acceptancecriteria"):
+            continue
+        field_value = issue_fields[field_key]
+        if field_value is None or field_value in ("", [], {}):
+            continue
+        result.append({"field": str(display_name), "value": field_value})
+    return result
+
+
 def is_assigned(assignee: object) -> bool:
     """Treat Jira's explicit Unassigned placeholder like an empty assignee."""
     if assignee is None:
@@ -589,7 +607,7 @@ def ticket_plan_snapshot(
         issue_labels = labels(issue)
         priority = value(issue, "priority") or {}
         issue_type = value(issue, "issuetype") or value(issue, "issue_type") or {}
-        snapshot[key_of(issue)] = {
+        ticket = {
             "summary": str(value(issue, "summary") or "").strip(),
             "description": str(value(issue, "description") or ""),
             "priority": str(priority.get("name") or priority.get("id") or "")
@@ -610,6 +628,10 @@ def ticket_plan_snapshot(
             "blockers": sorted(blockers),
             "related": sorted(related),
         }
+        criteria = acceptance_criteria_fields(issue)
+        if criteria:
+            ticket["acceptance_criteria"] = criteria
+        snapshot[key_of(issue)] = ticket
     return snapshot
 
 
@@ -633,6 +655,7 @@ def ticket_plan_changes(
     plan_fields = {
         "summary",
         "description",
+        "acceptance_criteria",
         "priority",
         "issue_type",
         "team_id",
@@ -692,7 +715,7 @@ def planner_ticket_snapshot(children: list[dict], team_field_id: str) -> dict[st
         blockers, related = linked_issues(issue)
         priority = value(issue, "priority") or {}
         issue_type = value(issue, "issuetype") or value(issue, "issue_type") or {}
-        snapshot[key_of(issue)] = {
+        ticket = {
             "summary": str(value(issue, "summary") or "").strip(),
             "description": str(value(issue, "description") or ""),
             "priority": str(priority.get("name") or priority.get("id") or "") if isinstance(priority, dict) else str(priority),
@@ -702,6 +725,10 @@ def planner_ticket_snapshot(children: list[dict], team_field_id: str) -> dict[st
             "blockers": sorted(blockers),
             "related": sorted(related),
         }
+        criteria = acceptance_criteria_fields(issue)
+        if criteria:
+            ticket["acceptance_criteria"] = criteria
+        snapshot[key_of(issue)] = ticket
     return snapshot
 
 

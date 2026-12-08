@@ -26,11 +26,20 @@ the human-approved plan.
 2. Before drafting the plan, ask the `project-planner` subagent to review the
    repository for every existing same-Team ticket using the manifest's
    `repository_context` from `review-context.yaml`, ticket descriptions and
-   labels, selected source context, and the human's request. Save the returned
-   YAML beside the manifest as `repository-review.yaml`. The subagent cannot
-   edit files; the caller writes its response. Do not assume an Epic repository
-   label identifies each ticket's repository. Use `null` when the evidence is
-   insufficient or conflicting:
+   labels, selected source context, and the human's request. Repo labels from
+   the control ticket, parent Epic, and child tickets are candidate hints; the
+   context builder loads allowlisted repositories from all three sources.
+   Evaluate each candidate against that ticket's description, acceptance
+   criteria, and actual repository code. A child label is issue-specific
+   evidence; control and Epic labels describe broader project scope. Inherit a
+   control or Epic repository for a child when it fits that child's work; a
+   relevant child label can narrow or override the broader scope. Do not
+   propagate a broad label to a ticket when its work belongs elsewhere. When a
+   label conflicts with the code or ticket details, explain the evidence and
+   recommend the fitting repository; use `null` only when the mapping remains
+   ambiguous. Save the returned YAML beside the manifest as
+   `repository-review.yaml`. The subagent cannot edit files; the caller writes
+   its response:
 
    ```yaml
    tickets:
@@ -39,7 +48,7 @@ the human-approved plan.
        reason: The ticket changes the RBAC configuration schema.
      - ticket_id: RHCLOUD-124
        repository: null
-       reason: Which repository owns this integration change?
+       reason: The child label points to rbac-config, but the description suggests another repository; code review did not resolve the conflict.
    ```
 
    Include every existing ticket exactly once, or `tickets: []` when there are
@@ -87,6 +96,12 @@ recursively into one-PR tickets.
    clarifies, or drops it.
 2. Map tickets to criteria. Record covered, partially covered, or gap status.
    Refine/split coarse tickets and propose tickets for uncovered criteria.
+   For each existing same-Team child, use its full description and any
+   `acceptance_criteria` fields in the manifest to capture ticket-specific
+   requirements and clarify the intended scope. Preserve those requirements
+   when refining or splitting work. If they conflict with the parent criteria
+   or leave scope ambiguous, raise a blocking question instead of silently
+   choosing an interpretation.
 3. Reverse-check the tickets. A ticket that covers no criterion must have a
    blocking scope question so the human can confirm it is out of scope or add
    a missing Epic criterion.
@@ -119,6 +134,30 @@ recursively into one-PR tickets.
 7. Build one acyclic dependency graph across existing and proposed work in
    both lanes. Record assumptions; a failed assumption triggers a targeted
    replan.
+
+## Questions for the human
+
+Investigate the selected repositories, tests, issue links, and child-ticket
+descriptions before asking a question. Do not ask the human to list modules,
+paths, endpoints, write relations, or tests that the planner can discover.
+Put those findings and the proposed implementation in the plan.
+
+Ask only for product, policy, scope, or repository decisions that cannot be
+settled from the available evidence. Keep each question to one decision. In
+plain language, state what is unclear, the evidence already found, why the
+answer matters, and a recommended option. Offer concrete choices where useful;
+do not make the human design the implementation.
+
+For example: "The parent is labeled `repo:A`, while this child is labeled
+`repo:B`; the ticket description and source code fit B. I recommend keeping
+this ticket in B. Do you want it handled there or moved to A?"
+
+When scope or behavior is unclear, inspect the implementation and tests first,
+then ask about the user-visible choice. For example: "The ticket asks to delete
+a role, but does not say what to do with its bindings. Should the API reject
+deletion while bindings exist, or remove them too? I recommend rejecting it so
+access changes stay explicit." Verify the stated behavior in the selected
+repository before asking.
 
 ## Plan contract
 

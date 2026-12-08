@@ -22,6 +22,7 @@ from actions import (  # noqa: E402
 from jira_mcp import jira_call, jira_cleanup  # noqa: E402
 from coordinator_helpers import (  # noqa: E402
     PLANNER_RECEIPT,
+    acceptance_criteria_fields,
     bot_team_config,
     comment_body,
     comments,
@@ -57,6 +58,8 @@ def in_sandbox() -> bool:
 
 def plain_text(value: object) -> str:
     """Read Jira Server text and Jira Cloud's Atlassian Document Format."""
+    if isinstance(value, list):
+        return "\n".join(text for item in value if (text := plain_text(item)).strip())
     if isinstance(value, str):
         if value.lstrip().startswith("{"):
             try:
@@ -110,6 +113,11 @@ def issue_context(issue: dict) -> dict:
         "key": key_of(issue),
         "summary": plain_text(value(issue, "summary")),
         "description": plain_text(value(issue, "description")),
+        "acceptance_criteria": [
+            {"field": item["field"], "text": text}
+            for item in acceptance_criteria_fields(issue)
+            if (text := plain_text(item["value"]).strip())
+        ],
         "repo_labels": sorted({
             label for label in labels(issue)
             if isinstance(label, str) and label.startswith("repo:")
@@ -294,6 +302,23 @@ def current_manifest_request(manifest: dict) -> dict:
     return request
 
 
+def repository_label_hints(manifest: dict) -> set[str]:
+    """Collect repository labels attached to the control, parent, or child tickets."""
+    hints = {
+        label for label in manifest.get("repository_label_hints", [])
+        if isinstance(label, str) and label.startswith("repo:")
+    }
+    sources = [manifest.get("control"), manifest.get("parent")]
+    sources.extend(manifest.get("implementation_tickets") or [])
+    for source in sources:
+        if isinstance(source, dict):
+            hints.update(
+                label for label in source.get("repo_labels", [])
+                if isinstance(label, str) and label.startswith("repo:")
+            )
+    return hints
+
+
 def publish_repository_review(manifest_path: Path, review_path: Path) -> dict:
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     review = load_plan(review_path.read_text(encoding="utf-8"))
@@ -301,7 +326,7 @@ def publish_repository_review(manifest_path: Path, review_path: Path) -> dict:
     if errors:
         raise ValueError("Repository review invalid: " + "; ".join(errors))
     request = current_manifest_request(manifest)
-    selected = set(manifest.get("parent", {}).get("repo_labels") or [])
+    selected = repository_label_hints(manifest)
     missing_labels = sorted({
         f"repo:{item['repository']}" for item in review["tickets"]
         if item.get("repository") and f"repo:{item['repository']}" not in selected
@@ -332,7 +357,11 @@ def publish_repository_review(manifest_path: Path, review_path: Path) -> dict:
                 "keep those tickets human-routed, and include repository ownership as a blocking question.\n"
             )
         if missing_labels:
-            body += "\nThese known repositories are not selected on the Epic: " + ", ".join(missing_labels) + ". The plan will continue with Jira evidence and ask for the missing repository context.\n"
+            body += (
+                "\nRepository context is not loaded for these mappings: " + ", ".join(missing_labels) + ". "
+                "Add each label to the control ticket, parent Epic, or affected child ticket where it best "
+                "describes the work. Planning will continue with the available evidence.\n"
+            )
     else:
         body += "\nRepository mapping is complete; the planner will continue with the plan."
     result = call("jira_add_comment", {"issue_key": manifest["control_key"], "comment": body})
@@ -357,7 +386,7 @@ def require_repository_review(manifest: dict, plan: dict | None) -> None:
     if plan is None:
         return
     mappings = {item["ticket_id"]: item["repository"] for item in review["tickets"]}
-    selected = set(manifest.get("parent", {}).get("repo_labels") or [])
+    selected = repository_label_hints(manifest)
     unresolved = {
         ticket_id for ticket_id, repository in mappings.items()
         if repository is None or f"repo:{repository}" not in selected

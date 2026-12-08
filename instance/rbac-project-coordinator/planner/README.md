@@ -12,17 +12,22 @@ DAG through repository Rehor bots or existing human owners.
    under the parent are always included in the plan. Repository labels such as
    `repo:insights-rbac` and `repo:rbac-config` add implementation context;
    keys come from the [review repository list](../../rbac-config-review/agent/project-repos.json).
+   Labels on the control ticket and child tickets also contribute candidate
+   repositories. The planner checks each label against the child's work and
+   repository code before assigning it.
 2. Post `/coord plan` on the existing coordinator control ticket.
    Add optional focus after the command on the same first line, for example
    `/coord plan Focus on rollout and rollback`.
 3. Wait for the scheduled scan. The planner maps each existing same-Team
    ticket to a repository using [review-context.yaml](../../rbac-config-review/agent/review-context.yaml),
-   ticket evidence, and any supplied answers. The control ticket lists known
-   mappings and asks about missing or ambiguous ones. Missing mappings do not
-   stop planning: affected tickets remain human-routed and appear with blocking
-   questions. Add known `repo:` labels to the Epic or answer on the control
-   ticket with a new `/coord plan RHCLOUD-123=rbac-config` comment; a fresh plan
-   then uses that added context.
+   labels from the control ticket, parent Epic, and child tickets, ticket
+   descriptions, source code, and any supplied answers. Labels are evidence,
+   not blanket routing: the planner checks that the selected repository fits
+   each ticket. The control ticket lists known mappings and asks only about
+   unresolved choices. Missing mappings do not stop planning: affected tickets
+   remain human-routed and appear with blocking questions. Add `repo:` labels
+   to the control ticket, parent Epic, or affected child ticket where they best
+   describe the work, or clarify the mapping with a new `/coord plan` request.
 4. The planner reads selected repository context and declared documentation
    when available. It publishes an approval package even when context is
    incomplete, with **Questions**,
@@ -35,6 +40,19 @@ decomposed recursively. Each acceptance criterion is marked explicit or
 inferred. Inferred criteria, tickets with no criterion coverage, and open
 scope/design choices become human questions. The plan records assumptions;
 when one proves false, the planner revises the affected portion.
+
+Questions should be plain-language decisions, not requests for the user to
+design the code. The planner inspects repositories, tests, issue links, and
+child descriptions to identify modules, paths, API behavior, and verification
+steps. If a genuine product or scope choice remains, the question should say
+what is unclear, summarize the evidence, explain why the answer matters, and
+recommend a concrete option.
+
+For each existing same-Team child ticket, the planner context includes the
+full description and any Jira field named **Acceptance Criteria** or **AC**.
+Use these details to clarify the ticket's scope and preserve its requirements
+when refining or splitting it. Surface conflicts with the parent criteria as
+blocking questions.
 
 ## Definition of Ready and Definition of Done
 
