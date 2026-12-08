@@ -110,10 +110,26 @@ def jira_reference(location: str) -> str | None:
     return None
 
 
+def repository_label_hints(request: dict) -> list[str]:
+    """Collect allowlist candidates from the control, parent, and child tickets."""
+    issues = [request.get("control"), request.get("parent")]
+    children = request.get("implementation_tickets") or []
+    if isinstance(children, list):
+        issues.extend(children)
+    labels = {
+        label
+        for issue in issues
+        if isinstance(issue, dict)
+        for label in issue.get("repo_labels", [])
+        if isinstance(label, str) and label.startswith("repo:")
+    }
+    return sorted(labels)
+
+
 def read_project_docs(
     request: dict, directory: Path, load_jira_document: Callable[[str], dict],
 ) -> tuple[list[dict], list[str]]:
-    repo_labels = request["parent"].get("repo_labels") or []
+    repo_labels = repository_label_hints(request)
     control = request.get("control") or {}
     parent = request["parent"]
     # Without repo labels, the control ticket is the only documentation
@@ -358,7 +374,8 @@ def build_context(
     root.mkdir(parents=True, exist_ok=True)
     directory = Path(tempfile.mkdtemp(prefix=request["control_key"] + "-", dir=root)).resolve()
     project_docs, project_warnings = read_project_docs(request, directory, load_jira_document)
-    repos, review_docs, repo_warnings = review_sources(request["parent"]["repo_labels"], directory)
+    repo_labels = repository_label_hints(request)
+    repos, review_docs, repo_warnings = review_sources(repo_labels, directory)
     warnings = [*request["warnings"], *project_warnings, *repo_warnings]
     parent = request.get("parent") or {}
     tickets = request.get("implementation_tickets") or []
@@ -398,6 +415,7 @@ def build_context(
         "ticket_snapshot": request["ticket_snapshot"],
         "ticket_snapshot_hash": request["ticket_snapshot_hash"],
         "available_repositories": request["available_repositories"],
+        "repository_label_hints": repo_labels,
         "repository_context": request.get("repository_context", {}),
         "previous_repository_review": request.get("previous_repository_review"),
         "team": request["team"],

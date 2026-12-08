@@ -302,6 +302,23 @@ def current_manifest_request(manifest: dict) -> dict:
     return request
 
 
+def repository_label_hints(manifest: dict) -> set[str]:
+    """Collect repository labels attached to the control, parent, or child tickets."""
+    hints = {
+        label for label in manifest.get("repository_label_hints", [])
+        if isinstance(label, str) and label.startswith("repo:")
+    }
+    sources = [manifest.get("control"), manifest.get("parent")]
+    sources.extend(manifest.get("implementation_tickets") or [])
+    for source in sources:
+        if isinstance(source, dict):
+            hints.update(
+                label for label in source.get("repo_labels", [])
+                if isinstance(label, str) and label.startswith("repo:")
+            )
+    return hints
+
+
 def publish_repository_review(manifest_path: Path, review_path: Path) -> dict:
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     review = load_plan(review_path.read_text(encoding="utf-8"))
@@ -309,7 +326,7 @@ def publish_repository_review(manifest_path: Path, review_path: Path) -> dict:
     if errors:
         raise ValueError("Repository review invalid: " + "; ".join(errors))
     request = current_manifest_request(manifest)
-    selected = set(manifest.get("parent", {}).get("repo_labels") or [])
+    selected = repository_label_hints(manifest)
     missing_labels = sorted({
         f"repo:{item['repository']}" for item in review["tickets"]
         if item.get("repository") and f"repo:{item['repository']}" not in selected
@@ -340,7 +357,11 @@ def publish_repository_review(manifest_path: Path, review_path: Path) -> dict:
                 "keep those tickets human-routed, and include repository ownership as a blocking question.\n"
             )
         if missing_labels:
-            body += "\nThese known repositories are not selected on the Epic: " + ", ".join(missing_labels) + ". The plan will continue with Jira evidence and ask for the missing repository context.\n"
+            body += (
+                "\nRepository context is not loaded for these mappings: " + ", ".join(missing_labels) + ". "
+                "Add each label to the control ticket, parent Epic, or affected child ticket where it best "
+                "describes the work. Planning will continue with the available evidence.\n"
+            )
     else:
         body += "\nRepository mapping is complete; the planner will continue with the plan."
     result = call("jira_add_comment", {"issue_key": manifest["control_key"], "comment": body})
@@ -365,7 +386,7 @@ def require_repository_review(manifest: dict, plan: dict | None) -> None:
     if plan is None:
         return
     mappings = {item["ticket_id"]: item["repository"] for item in review["tickets"]}
-    selected = set(manifest.get("parent", {}).get("repo_labels") or [])
+    selected = repository_label_hints(manifest)
     unresolved = {
         ticket_id for ticket_id, repository in mappings.items()
         if repository is None or f"repo:{repository}" not in selected
