@@ -558,5 +558,4 @@ def render_approval_sections(plan: dict) -> str:
     lines += ["", f"Project goal: {plan.get('project_goal')}", "", "Technical design:", str(plan.get('technical_design') or ""), "", "Assumptions:"]
     assumptions = plan.get("assumptions") or []
     lines.extend(f"- {item}" for item in assumptions) if assumptions else lines.append("- None")
-    lines += ["", "### Versioned plan", "", "```yaml", yaml.safe_dump(plan, sort_keys=False, allow_unicode=True).rstrip(), "```", ""]
     return "\n".join(lines)

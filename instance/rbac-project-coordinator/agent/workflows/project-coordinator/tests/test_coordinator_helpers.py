@@ -22,6 +22,7 @@ import coordinator_helpers as coordinator  # noqa: E402
 TEAM_FIELD = "customfield_10001"
 TEAM_ID = "b3a2bba6-3493-446f-aa14-a58d8b2334b8"
 CONFIG = ("dev-bot-coordinator", TEAM_FIELD, "hcc-ai-platform-accessmanagement")
+PLANNER_STATES = {}
 
 
 def test_sandbox_coordinator_identity_comes_from_dispatcher_input(tmp_path, monkeypatch):
@@ -91,15 +92,57 @@ def blocked_by(key: str) -> dict:
     return {"type": {"name": "Blocks", "inward": "is blocked by", "outward": "blocks"}, "inwardIssue": {"key": key}}
 
 
-def add_planner_comment(control: dict, children: list[dict], assignments: dict, comment_id="499", *, diff=None, tickets=None) -> str:
+def add_planner_comment(control: dict, children: list[dict], assignments: dict, comment_id="499", *,
+                        diff=None, tickets=None, request_comment_id="498") -> str:
     snapshot = coordinator.planner_ticket_snapshot(children, TEAM_FIELD)
     snapshot_hash = coordinator.ticket_plan_digest(snapshot)
+    phase_keys = {}
+    for ticket_key, assignment in assignments.items():
+        phase_keys.setdefault(assignment.get("phase", "phase:01"), []).append(ticket_key)
+    ordered_phases = sorted(phase_keys, key=lambda phase: int(phase.split(":", 1)[1]))
+    prior_phase_ticket = {
+        phase: sorted(phase_keys[phase])[0]
+        for phase in ordered_phases
+    }
+    plan_tickets = []
+    source_tickets = {str(item.get("id")): item for item in (tickets or []) if isinstance(item, dict)}
+    for ticket_key, assignment in assignments.items():
+        ticket = {
+            "action": "keep",
+            "summary": ticket_key,
+            "description": "Implement the planned change.",
+            "definition_of_done": ["The planned change works as specified."],
+            "verification": ["Run the relevant tests."],
+            "touched_modules": ["implementation"],
+            **source_tickets.get(ticket_key, {}),
+            "id": ticket_key,
+        }
+        phase = assignment.get("phase", "phase:01")
+        dependencies = list(ticket.get("dependencies", snapshot.get(ticket_key, {}).get("blockers", [])))
+        phase_index = ordered_phases.index(phase)
+        if phase_index and prior_phase_ticket[ordered_phases[phase_index - 1]] not in dependencies:
+            dependencies.append(prior_phase_ticket[ordered_phases[phase_index - 1]])
+        ticket["dependencies"] = dependencies
+        ticket["routing"] = {
+            "lane": assignment.get("lane", "agent"),
+            "repository": assignment.get("repository"),
+        }
+        plan_tickets.append(ticket)
+    PLANNER_STATES[control["key"]] = {
+        "status": "published",
+        "request_comment_id": request_comment_id,
+        "published_comment_id": comment_id,
+        "input_snapshot_hash": snapshot_hash,
+        "ticket_snapshot": snapshot,
+        "plan_version": 1,
+        "plan": {"tickets": plan_tickets, "diff": diff or [], "questions": [], "assumptions": []},
+    }
     body = (
         f"{coordinator.PLANNER_HEADING} for RHCLOUD-100\n\n"
         "```planner-coordination\n"
         + json.dumps({"input_snapshot_hash": snapshot_hash, "input_ticket_snapshot": snapshot,
                       "ticket_assignments": assignments, "diff": diff or [], "tickets": tickets or []})
-        + f"\n```\n\n{coordinator.PLANNER_RECEIPT} 498"
+        + f"\n```\n\n{coordinator.PLANNER_RECEIPT} {request_comment_id}"
     )
     control["fields"]["comment"]["comments"].append({"id": comment_id, "body": body, "author": {"account_id": "jira-bot"}})
     return snapshot_hash
@@ -177,6 +220,19 @@ def test_search_walks_cloud_cursor_and_server_offset(monkeypatch):
 
 @pytest.fixture
 def jira_store(monkeypatch):
+    PLANNER_STATES.clear()
+    planner_dir = Path(__file__).resolve().parents[1].parent / "project-planner"
+    if str(planner_dir) not in sys.path:
+        sys.path.insert(0, str(planner_dir))
+    import planner_task_document_state
+
+    monkeypatch.setattr(
+        planner_task_document_state,
+        "read_state",
+        lambda control_key, _parent=None: (
+            {"data": PLANNER_STATES[control_key]} if control_key in PLANNER_STATES else None
+        ),
+    )
     control = issue(
         "RHCLOUD-101",
         labels=["dev-bot-coordinator", "repo:rbac-config", "dev-bot-coordinator:active"],
@@ -303,7 +359,7 @@ def test_approved_setup_labels_and_starts_implementation_without_issue_links(jir
     planner_hash = add_planner_comment(control, [child, later], {
         "RHCLOUD-102": {"phase": "phase:01", "repository": "insights-rbac"},
         "RHCLOUD-103": {"phase": "phase:02", "repository": "insights-rbac"},
-    }, comment_id="699")
+    }, comment_id="699", request_comment_id="698")
     proposal = {
         "phase_assignments": {"phase:01": ["RHCLOUD-102"], "phase:02": ["RHCLOUD-103"]},
         "ticket_repositories": {"RHCLOUD-102": "insights-rbac", "RHCLOUD-103": "insights-rbac"},
@@ -457,7 +513,20 @@ def test_subtask_inherits_parent_team_and_refuses_mismatch(jira_store):
 def test_normal_ticket_creation_requires_explicit_named_proposal(jira_store):
     store, writes = jira_store
     control = store["RHCLOUD-101"]
+    planner_comment = control["fields"]["comment"]["comments"][-1]
+    PLANNER_STATES[control["key"]]["plan"]["tickets"].append({
+        "id": "P-1", "action": "create", "summary": "Add routing test",
+        "description": "Verify route selection", "criterion_ids": [],
+        "definition_of_done": ["The route is tested"], "verification": ["Run the routing test"],
+        "touched_modules": ["routing"], "dependencies": [],
+        "readiness": {
+            "clear_goal": True, "verifiable_done": True, "one_pr_scope": True,
+            "touched_modules_known": True, "dependencies_known": True,
+        },
+        "routing": {"lane": "agent", "repository": "rbac-config"},
+    })
     control["fields"]["comment"]["comments"] = [
+        planner_comment,
         {"id": "501", "author": {"account_id": "jira-bot"}, "body": "COORDINATOR: Coordinator update - Status update #1\n\nProposal P-1: add a routing test"},
         {"id": "502", "author": {"account_id": "reviewer"}, "body": "COORDINATOR: Please do not create P-1 yet"},
     ]
@@ -475,7 +544,9 @@ def test_normal_ticket_creation_requires_explicit_named_proposal(jira_store):
     )
     created = actions.create_ticket(request, CONFIG)
     assert created["ticket_key"] == "RHCLOUD-105"
-    assert set(store["RHCLOUD-105"]["fields"]["labels"]) == {"phase:01", "dev-bot-agent-ready", "plan-ticket:P-1"}
+    assert set(store["RHCLOUD-105"]["fields"]["labels"]) == {
+        "phase:01", "repo:rbac-config", "dev-bot-agent-ready", "plan-ticket:P-1",
+    }
 
 
 def test_truncated_control_comments_fail_closed():

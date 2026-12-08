@@ -309,7 +309,7 @@ def _encode_payload(repo: str, pr: int, head: str, base: str,
 
 def append_to_body(body: str, repo: str, pr: int, head: str, base: str,
                    update_count: int, ledger: object) -> str:
-    """Append one compressed, versioned HTML-comment payload to a review body."""
+    """Validate the visible status body without embedding machine state in it."""
     if not isinstance(body, str) or not body.strip():
         raise LedgerError("Review body is empty")
     ensure_public_content(body, "Status review")
@@ -319,24 +319,19 @@ def append_to_body(body: str, repo: str, pr: int, head: str, base: str,
     number = REVIEW_NUMBER_RE.findall(body)
     if number != [str(update_count + 1)]:
         raise LedgerError("Review heading does not match the ledger update count")
-    payload, marker = _encode_payload(repo, pr, head, base, update_count, ledger)
-    existing = MARKER_RE.findall(body)
-    prefix_count = body.count("<!-- dev-review-bot:review-ledger:v1:")
-    if prefix_count != len(existing):
-        raise LedgerError("Review body contains a malformed ledger payload marker")
-    if existing:
-        if len(existing) != 1:
-            raise LedgerError("Review body contains multiple ledger payloads")
-        restored = decode_body(body, repo, pr)
-        if restored != payload:
-            raise LedgerError("Review body already contains a different ledger payload")
-        if len(body) > 60_000:
-            raise LedgerError("Review body with ledger payload exceeds the safe size limit")
-        return body
-    result = body.rstrip() + "\n\n" + marker + "\n"
-    if len(result) > 60_000:
-        raise LedgerError("Review body with ledger payload exceeds the safe size limit")
-    return result
+    if ("<!-- dev-review-bot:review-ledger:v1:" in body
+            or "<!-- dev-review-bot:risk-assessment:v1:" in body):
+        raise LedgerError("Status body must not contain machine-readable review state")
+    _sha(head, "head_sha")
+    _sha(base, "base_sha")
+    public_ledger(ledger)
+    if REVISION_RE.findall(body) != [(head, base)]:
+        raise LedgerError("Review body must contain exactly one matching revision marker")
+    if REVIEW_NUMBER_RE.findall(body) != [str(update_count + 1)]:
+        raise LedgerError("Review heading does not match the task document update count")
+    if len(body) > MAX_BODY_LENGTH:
+        raise LedgerError("Status review body exceeds the safe size limit")
+    return body
 
 
 def decode_body(body: object, repo: str, pr: int) -> dict:

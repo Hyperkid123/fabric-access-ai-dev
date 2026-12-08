@@ -8,7 +8,7 @@ import re
 from pathlib import Path
 
 from public_comment_safety import ensure_public_content
-from review_ledger import decode_body, encode_risk_assessment, public_ledger
+from review_ledger import REVIEW_NUMBER_RE, REVISION_RE, encode_risk_assessment, public_ledger
 
 
 ARTIFACT_PATHS = {
@@ -157,9 +157,13 @@ def materialize(bundle: object, destination: Path, repo: str, pr: int,
     if combined_bytes > MAX_ARTIFACT_BYTES:
         raise ArtifactError("Sanitized publication bundle exceeds the recovery size limit")
     ensure_public_content(body, "Pending status review")
-    payload = decode_body(body, repo, pr)
-    if payload.get("head_sha") != head or payload.get("base_sha") != base:
+    if REVISION_RE.findall(body) != [(head, base)]:
         raise ArtifactError("Pending publication belongs to another PR revision")
+    if len(REVIEW_NUMBER_RE.findall(body)) != 1:
+        raise ArtifactError("Pending publication must contain one review heading")
+    if ("<!-- dev-review-bot:review-ledger:v1:" in body
+            or "<!-- dev-review-bot:risk-assessment:v1:" in body):
+        raise ArtifactError("Pending status review must not contain machine-readable review state")
     destination.mkdir(parents=True, exist_ok=True)
     paths: dict[str, str | None] = {}
     filenames = {

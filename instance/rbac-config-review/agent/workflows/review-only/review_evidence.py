@@ -14,7 +14,6 @@ from urllib.parse import quote
 
 from impact_analysis import changed_lines
 from public_comment_safety import ensure_public_content
-from review_ledger import encode_risk_assessment
 
 
 class EvidenceError(ValueError):
@@ -1080,8 +1079,6 @@ def render_status_review(manifest: dict, findings: list[dict], review_number: in
         "",
         *review_comments(findings, manifest),
     ]
-    if risk_assessment is not None:
-        lines.extend(["", encode_risk_assessment(risk_assessment)])
     lines.extend([
         "",
         f"<!-- dev-review-bot:fabric-access-review:{pr['head_sha']}:{pr['base_sha']} -->",

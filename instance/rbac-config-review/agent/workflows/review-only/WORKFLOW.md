@@ -22,10 +22,12 @@ superseded entries are retained in the ledger for ID stability but are not
 shown as actionable comments. `Accepted` remains open. Publish the updated
 status before resolving inline threads marked `Addressed` or human-`Rejected`.
 Verifier-refuted code candidates are retained internally but do not appear as
-review comments. Hidden
-versioned ledger, risk, and revision markers are restored from GitHub at the
-start of later cycles, so review history does not depend on an instance-local
-file surviving.
+review comments. The `review-ledger-v1` Bot Memory task document stores the
+validated ledger and risk assessment. GitHub comments carry readable status
+summaries and revision markers only; the bot never restores structured state
+from historical comments. If an existing task has review history but its task
+document is missing, preflight asks for an explicit fresh `/review-bot
+re-review` request and does not import the old history.
 
 Adding the configured review label is the only event that automatically
 authorizes a full review. A changed head/base SHA or a `/review-bot re-review`
@@ -99,8 +101,8 @@ feedback.
 | Evidence gate | `review_evidence.py` | Script | Rejects findings without pinned locations/references; caps code findings at seven; requires a disposition and independent verdict for every new or edited participant comment; renders expandable source-aware comment cards with four user-facing statuses |
 | Risk label publisher | `review_risk_label.py` | Script | Rechecks PR SHAs, applies exactly one risk label, and removes conflicting risk labels |
 | Verified approval label | `review_approval_label.py` | Script | Clears `dev-bot-review-approved` before a new full review; synchronizes it after full review or verification only when no code finding or participant suggestion remains open |
-| Review ledger transport | Rehor `fabric-review-queue` preflight, `review_ledger.py`, `post_review.py` | Script | Embeds a public-safe ledger in the status review and restores it from GitHub before a model session |
-| Pending publication persistence | `persist_pending_publication.py` | Script | Reads the prepared body from disk, stores it through Bot Memory MCP, and verifies the exact body and revision in task state |
+| Review ledger transport | Rehor `fabric-review-queue` preflight, `task_document_state.py`, `restore_review_ledger.py` | Script | Reads and validates the task document, then materializes a temporary per-cycle ledger for the runner |
+| Pending publication persistence | `persist_pending_publication.py` | Script | Stores validated review state in the Bot Memory task document and records retry metadata before GitHub publication |
 | Inline publisher | `post_inline_comments.py` | Script | Posts or updates one anchored comment per confirmed finding on the current PR head, deduplicated by finding ID |
 | Review thread resolver | `resolve_review_threads.py` | Script | Resolves only inline comments whose verifier-confirmed `Addressed` or explicit human `Rejected` status was published in the status ledger |
 
@@ -292,8 +294,10 @@ filtering; the `external_key` prefix *is* the isolation boundary.
 `bot-memory` provides two different things, and this instance treats them
 differently. **Task state** (`task_add`/`task_update`/`bot_status_update`)
 keeps the SHA pairs, `review_id`, `update_count`, and workflow checkpoints.
-The status review comment is the durable findings ledger; a local
-`ledger_path` is only a per-cycle working copy restored from that comment.
+The `review-ledger-v1` Bot Memory task document is the durable findings
+ledger; a local `ledger_path` is only a per-cycle working copy restored from
+that document. The GitHub status review is a readable summary with a revision
+marker.
 The **shared RAG learning store**
 (`memory_store`/`memory_search`, categories `learning`/`review_feedback`/
 `codebase_pattern`, also readable team-wide via the read-only `team-memory`
@@ -472,16 +476,15 @@ normally a `consumer_usages` entry from `impact.json` — never the
 ## Ledger: one review, updated over time
 
 The first cycle writes an initial `ledger.json` with every confirmed finding
-marked open. Before the status review is posted, the publisher embeds a
-versioned, compressed ledger payload in an HTML comment in that same review
-body. The GitHub status review is the durable source; preflight restores a
-temporary working copy at the start of each later cycle. Its IDs are carried
-forward unchanged.
+marked open, then stores the validated ledger and risk assessment in the PR's
+`review-ledger-v1` Bot Memory task document. Later cycles restore a temporary
+working copy from that document and carry finding IDs forward. The status
+review contains a readable summary and a revision marker only; it is not a
+state store.
 
 From a task's second cycle onward, `review_evidence.py` also takes a prior
-`ledger.json` (every finding ever confirmed for this task, each `open` or
-`addressed`) restored from the status review, and a proposed re-check of each
-`open` entry:
+`ledger.json` (every finding ever confirmed for this task) restored from the
+Bot Memory task document, and a proposed re-check of each `open` entry:
 
 ```json
 {"verifications": [
@@ -503,35 +506,30 @@ impact, suggested fix, relevant human-decision or verification evidence, and
 the condition for closing it. Review numbers omit the `#` prefix so GitHub does
 not treat them as issue links.
 
-The hidden payload is not private data: GitHub returns HTML-comment text in
-the review body API to anyone who can access the PR. It stores only the public
-fields needed to resume the review and render the status cards. Open, addressed,
-and human-rejected findings retain their short explanation, impact, suggested
-fix, and pinned references; raw source-line text and unpublished verifier
-analysis are removed. Legacy addressed tombstones remain valid and link back
-to their original thread. Verifier-refuted candidates remain ID-only
-tombstones so IDs are never reused. Never include credentials, secrets, or
-private instructions. Before posting, status, inline, and context-comment
+The task document is validated against JSON Schema and semantic rules before
+every read and write. It stores only the state needed to resume the review;
+raw source lines and unpublished verifier analysis are excluded. Open,
+addressed, and human-rejected findings retain their short explanation, impact,
+suggested fix, and pinned references. Legacy addressed tombstones remain valid
+and link back to their original thread. Verifier-refuted candidates remain
+ID-only tombstones so IDs are never reused. Never include credentials,
+secrets, or private instructions. Before posting, status, inline, and context-comment
 publishers reject recognized credential patterns and some common personal or
 payment identifiers without echoing their values. This guard covers common
 token/key formats, credential assignments, email addresses, SSNs, and
 payment-card numbers; it is not a general secret or personal-data detector,
-so review text must still avoid sensitive details. At preflight, the tracked
-GitHub status review is checked first. If it has no ledger payload, preflight
-checks a matching saved publication and the legacy local ledger. If none can
-be restored, it posts one PR comment with a stable recovery ID. Any member of
-the repository's GitHub organization can approve or decline by including
-`Review bot: yes <recovery-id>` or `Review bot: no <recovery-id>` anywhere in
-their comment. Preflight verifies membership using the bot's GitHub
-credentials. A response that has not arrived, or whose membership cannot be
-verified, leaves that PR waiting. Preflight then continues scanning for the
-next eligible task, so that wait does not block other PRs or start an AI
-session for the waiting PR. An approved fresh review starts at update count 0
-and cannot preserve the old finding IDs. An empty bot-owned pending review
-for the current head with no review comments can be reused after approval. If
-the empty draft targets an older head, omit its tracked review ID and publish
-a new status review. Pending reviews with content or inline comments still
-require manual reconciliation.
+so review text must still avoid sensitive details. Preflight reads the task
+document and never imports state from comments or legacy files. If an existing
+task has prior review activity but the document is missing, it posts one
+idempotent PR comment asking for `/review-bot re-review`; an explicit fresh
+request followed by the usual organization-member approval starts a new
+ledger at update count 0. It does not carry forward old finding IDs or
+decisions. An invalid document blocks the cycle rather than being replaced.
+Preflight continues scanning other PRs while waiting. An empty bot-owned
+pending review for the current head with no review comments can be reused
+after authorization. If the empty draft targets an older head, omit its
+tracked review ID and publish a new status review. Pending reviews with
+content or inline comments still require manual reconciliation.
 
 ## Explaining a review finding
 
@@ -640,14 +638,10 @@ Expand an item to see what it means, why it matters, the suggested fix, and what
 </details>
 
 <!-- dev-review-bot:fabric-access-review:<head_sha>:<base_sha> -->
-<!-- dev-review-bot:risk-assessment:v1:<revision-bound-public-risk> -->
-<!-- dev-review-bot:review-ledger:v1:<compressed-public-ledger> -->
 ```
 
-The ledger and risk-assessment markers are hidden in the rendered comment but
-remain readable via the GitHub API. They are public transports for review state,
-not access-control boundaries. A risk assessment is tied to the head and base
-SHAs the classifier inspected.
+The revision marker binds the summary to the head and base SHAs. The structured
+ledger and risk assessment remain in Bot Memory, not in the GitHub comment.
 
 The linked inline comment carries the evidence needed to act. For example, if
 the documentation describes a V2 rejection response differently from the

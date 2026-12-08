@@ -39,7 +39,7 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.15"
-      - run: python -m pip install pytest PyYAML
+      - run: python -m pip install pytest PyYAML jsonschema
       - name: Test workflow actions offline
         run: >-
           python -m pytest -q

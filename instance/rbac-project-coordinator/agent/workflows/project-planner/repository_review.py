@@ -2,10 +2,6 @@
 
 from __future__ import annotations
 
-import json
-import re
-
-
 def validate_review(review: dict, manifest: dict) -> list[str]:
     entries = review.get("tickets") if isinstance(review, dict) else None
     if not isinstance(entries, list):
@@ -33,22 +29,6 @@ def validate_review(review: dict, manifest: dict) -> list[str]:
     if expected - seen:
         errors.append("repository review omits tickets: " + ", ".join(sorted(expected - seen)))
     return errors
-
-
-def review_from_comment(body: str) -> dict | None:
-    if not body.strip().casefold().startswith("planner: planner update - repository mapping"):
-        return None
-    # Jira may drop custom Markdown fence info strings when it stores or
-    # returns comments. Read any fenced JSON payload and let the caller bind
-    # it to the request and validate its ticket assignments.
-    for match in re.finditer(r"```[^\r\n]*\r?\n(.*?)```", body, re.S):
-        try:
-            value = json.loads(match[1].strip())
-        except json.JSONDecodeError:
-            continue
-        if isinstance(value, dict) and isinstance(value.get("tickets"), list):
-            return value
-    return None
 
 
 def render_review(review: dict) -> str:

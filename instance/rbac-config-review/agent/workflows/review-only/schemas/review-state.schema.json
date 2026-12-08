@@ -1,0 +1,160 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fabric-access-ai-dev/schemas/review-state-v1.json",
+  "title": "Fabric review bot task state",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "task_key",
+    "repo",
+    "pr",
+    "head_sha",
+    "base_sha",
+    "update_count",
+    "findings",
+    "risk_assessment"
+  ],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "task_key": { "type": "string", "minLength": 1 },
+    "repo": { "type": "string", "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$" },
+    "pr": { "type": "integer", "minimum": 1 },
+    "head_sha": { "$ref": "#/$defs/sha" },
+    "base_sha": { "$ref": "#/$defs/sha" },
+    "update_count": { "type": "integer", "minimum": 0 },
+    "findings": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/finding" }
+    },
+    "risk_assessment": {
+      "anyOf": [
+        { "type": "null" },
+        { "$ref": "#/$defs/riskAssessment" }
+      ]
+    }
+  },
+  "$defs": {
+    "sha": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
+    "nonEmpty": { "type": "string", "minLength": 1, "pattern": ".*\\S.*" },
+    "reference": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["repo", "sha", "file", "line"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^R[1-9][0-9]*$" },
+        "repo": { "$ref": "#/$defs/nonEmpty" },
+        "sha": { "$ref": "#/$defs/sha" },
+        "file": { "$ref": "#/$defs/nonEmpty" },
+        "line": { "type": "integer", "minimum": 1 },
+        "url": { "type": "string", "pattern": "^https://github\\.com/" }
+      }
+    },
+    "humanDecision": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "author_type", "author", "url", "comment_key", "updated_at", "summary"],
+      "properties": {
+        "status": { "enum": ["accepted", "rejected"] },
+        "author_type": { "const": "User" },
+        "author": { "$ref": "#/$defs/nonEmpty" },
+        "url": { "type": "string", "pattern": "^https://github\\.com/" },
+        "comment_key": { "type": "string", "pattern": "^review-comment:[1-9][0-9]*$" },
+        "updated_at": { "$ref": "#/$defs/nonEmpty" },
+        "summary": { "$ref": "#/$defs/nonEmpty" },
+        "avatar_url": { "type": "string", "pattern": "^https://avatars\\.githubusercontent\\.com/" }
+      }
+    },
+    "statusEvidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["explanation", "refs"],
+      "properties": {
+        "explanation": { "$ref": "#/$defs/nonEmpty" },
+        "refs": { "type": "array", "items": { "$ref": "#/$defs/reference" } }
+      }
+    },
+    "finding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "status", "severity", "source_dimensions"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^(?:F|C)[1-9][0-9]*$" },
+        "status": { "enum": ["open", "addressed", "rejected", "informational", "superseded"] },
+        "severity": { "$ref": "#/$defs/nonEmpty" },
+        "source_dimensions": { "type": "array", "items": { "$ref": "#/$defs/nonEmpty" }, "uniqueItems": true },
+        "category": { "$ref": "#/$defs/nonEmpty" },
+        "human_decision": { "$ref": "#/$defs/humanDecision" },
+        "status_evidence": { "$ref": "#/$defs/statusEvidence" },
+        "source": { "$ref": "#/$defs/nonEmpty" },
+        "source_author": { "$ref": "#/$defs/nonEmpty" },
+        "source_author_type": { "enum": ["User", "Bot"] },
+        "source_avatar_url": { "type": "string", "pattern": "^https://avatars\\.githubusercontent\\.com/" },
+        "source_comment_key": { "type": "string", "pattern": "^(?:issue|review-comment|review):[1-9][0-9]*$" },
+        "source_comment_url": { "type": "string", "pattern": "^https://github\\.com/" },
+        "source_comment_updated_at": { "$ref": "#/$defs/nonEmpty" },
+        "disposition": { "enum": ["accepted", "addressed", "rejected", "informational", "follow-up"] },
+        "first_flagged_sha": { "$ref": "#/$defs/sha" },
+        "last_checked_sha": { "$ref": "#/$defs/sha" },
+        "status_note": { "$ref": "#/$defs/nonEmpty" },
+        "location": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["repo", "file", "line", "side"],
+          "properties": {
+            "repo": { "$ref": "#/$defs/nonEmpty" },
+            "file": { "$ref": "#/$defs/nonEmpty" },
+            "line": { "type": "integer", "minimum": 1 },
+            "side": { "enum": ["added", "removed"] }
+          }
+        },
+        "claim": { "$ref": "#/$defs/nonEmpty" },
+        "trigger": { "$ref": "#/$defs/nonEmpty" },
+        "impact": { "$ref": "#/$defs/nonEmpty" },
+        "suggested_fix": { "$ref": "#/$defs/nonEmpty" },
+        "expected_result": { "$ref": "#/$defs/nonEmpty" },
+        "actual_result": { "$ref": "#/$defs/nonEmpty" },
+        "scenario": { "type": "array", "items": { "$ref": "#/$defs/nonEmpty" } },
+        "refs": { "type": "array", "items": { "$ref": "#/$defs/reference" } },
+        "evidence": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["explanation", "refs"],
+          "properties": {
+            "explanation": { "$ref": "#/$defs/nonEmpty" },
+            "refs": { "type": "array", "items": { "$ref": "#/$defs/reference" } }
+          }
+        }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "id": { "pattern": "^C" } }, "required": ["id"] },
+          "then": {
+            "required": ["category", "source", "source_author", "source_comment_key", "source_comment_url", "source_comment_updated_at", "claim", "disposition"],
+            "properties": { "category": { "const": "participant_feedback" } }
+          }
+        },
+        {
+          "if": {
+            "properties": { "id": { "pattern": "^F" }, "status": { "const": "open" } },
+            "required": ["id", "status"]
+          },
+          "then": { "required": ["location", "claim", "trigger", "impact", "suggested_fix", "scenario", "refs", "evidence"] }
+        }
+      ]
+    },
+    "riskAssessment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["risk", "explanation", "evidence_files", "head_sha", "base_sha", "stale"],
+      "properties": {
+        "risk": { "enum": ["low", "medium", "high"] },
+        "explanation": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "evidence_files": { "type": "array", "minItems": 1, "maxItems": 8, "uniqueItems": true, "items": { "$ref": "#/$defs/nonEmpty" } },
+        "head_sha": { "$ref": "#/$defs/sha" },
+        "base_sha": { "$ref": "#/$defs/sha" },
+        "stale": { "type": "boolean" }
+      }
+    }
+  }
+}

@@ -72,9 +72,6 @@ CREATE_SELECTOR_RE = re.compile(
     re.IGNORECASE,
 )
 COMPLETE_RE = re.compile(r"/coord[ \t]+complete(?:[ \t]+project)?", re.IGNORECASE)
-TICKET_PROPOSALS_RE = re.compile(
-    r"```coordinator-ticket-proposals\s*(.*?)\s*```", re.IGNORECASE | re.DOTALL,
-)
 COMMAND_HELP_FOOTER = """---
 **Actions:**
 - `/coord plan` — draft or refresh the plan from the parent description and existing same-Team tickets; repository context adds detail. Missing context becomes blocking questions, not a stop. Add an optional focus after the command.
@@ -557,33 +554,32 @@ def sync_needs_info(request: dict, config: tuple[str, str, str]) -> dict:
     control = checked_control(request["control_key"], config)
     children, _ = fresh_assessment(control, config)
     planner_plan = current_planner_plan(control, children, config[1], set(load_project_repos()))
-    latest = next((
-        item for item in reversed(comments(control))
-        if planner_receipt(item) or (
-            is_bot_authored(item) and comment_body(item).strip().casefold().startswith(
-                "planner: planner update - repository mapping"
-            )
-        )
-    ), None)
-    body = comment_body(latest) if latest else ""
-    if body.strip().casefold().startswith("planner: planner update - repository mapping"):
-        match = re.search(r"```planner-repository-review\s*(.*?)\s*```", body, re.I | re.S)
-        try:
-            review = json.loads(match[1]) if match else None
-        except json.JSONDecodeError:
-            review = None
-        tickets = review.get("tickets") if isinstance(review, dict) else None
-        if (
-            not isinstance(tickets, list)
-            or review.get("ticket_snapshot_hash") != ticket_plan_digest(planner_ticket_snapshot(children, config[1]))
-            or any(not isinstance(item, dict) or not isinstance(item.get("ticket_id"), str) for item in tickets)
-            or {item["ticket_id"] for item in tickets} != {key_of(child) for child in children}
-            or len(tickets) != len(children)
-            or not isinstance(review.get("needs_info"), list)
-            or any(not isinstance(item, str) for item in review["needs_info"])
-            or not set(review["needs_info"]).issubset({key_of(child) for child in children})
-        ):
-            raise ValueError("A current planner plan or repository review is required before syncing clarification labels")
+    review = None
+    planner_dir = Path(__file__).resolve().parents[1] / "project-planner"
+    if str(planner_dir) not in sys.path:
+        sys.path.insert(0, str(planner_dir))
+    from planner_task_document_state import read_state
+
+    stored = read_state(key_of(control), parent_key(control))
+    if stored is not None:
+        state = stored["data"]
+        candidate = state.get("pending_repository_review")
+        if isinstance(candidate, dict):
+            current_hash = ticket_plan_digest(planner_ticket_snapshot(children, config[1]))
+            marker = f"Repository review request: {candidate['request_comment_id']}"
+            receipts = [
+                item for item in comments(control)
+                if is_bot_authored(item)
+                and str(item.get("id") or "") == candidate.get("comment_id")
+                and marker in comment_body(item).splitlines()
+            ]
+            if (
+                candidate.get("ticket_snapshot_hash") == current_hash
+                and candidate.get("comment_id")
+                and len(receipts) == 1
+            ):
+                review = candidate
+    if review is not None:
         planner_plan = {"questions": [{"ticket_ids": review["needs_info"]}], "tickets": []}
     elif not planner_plan["current"]:
         raise ValueError("A current planner plan or repository review is required before syncing clarification labels")
@@ -1302,7 +1298,7 @@ def creation_fields(
 
 
 def create_selection(control: dict, request_comment_id: str, config: tuple[str, str, str]) -> tuple[list[dict], str, str, bool]:
-    """Validate a create selector and resolve it to the latest published ticket proposals."""
+    """Resolve a create request from the current validated planner task document."""
     items = comments(control)
     command = request_comment(
         control,
@@ -1324,88 +1320,49 @@ def create_selection(control: dict, request_comment_id: str, config: tuple[str, 
     ):
         raise ValueError("A newer coordinator request exists; process the latest comment")
 
-    source_index = None
-    source = None
-    payload = None
-    for index in range(request_index - 1, -1, -1):
-        if not is_own_comment(items[index]):
-            continue
-        block = TICKET_PROPOSALS_RE.search(comment_body(items[index]))
-        if not block:
-            continue
-        try:
-            payload = json.loads(block[1])
-        except json.JSONDecodeError as error:
-            raise ValueError("Coordinator ticket proposals are invalid JSON") from error
-        source_index, source = index, items[index]
-        break
-
-    if source is None:
-        if selector.startswith("p-"):
-            proposal_ids = selector.upper().split(",")
-            if len(proposal_ids) != 1 or not re.fullmatch(r"P-\d+", proposal_ids[0]):
-                raise ValueError("A proposal list requires a coordinator-ticket-proposals block")
-            return [], proposal_ids[0], request_comment_id, True
-        raise ValueError("No structured ticket proposal list exists before this request")
+    children, _ = fresh_assessment(control, config)
+    planner_plan = current_planner_plan(control, children, config[1], set(load_project_repos()))
+    if not planner_plan["current"]:
+        raise ValueError("A current PLANNER plan is required before creating proposed tickets; post `/coord plan` to initialize or refresh it")
+    plan_positions = [
+        index for index, item in enumerate(items)
+        if str(item.get("id") or "") == str(planner_plan.get("comment_id") or "")
+    ]
+    if len(plan_positions) != 1 or plan_positions[0] >= request_index:
+        raise ValueError("The current planner plan comment is missing or follows the create request")
+    source_index = plan_positions[0]
     if any(
         is_plan_feedback(item) or planner_focus(item) is not None
         for item in items[source_index + 1:request_index]
     ):
-        raise ValueError("Ticket proposals are stale after intervening user feedback or a planner refresh request")
-    if not isinstance(payload, dict) or not isinstance(payload.get("proposals"), list):
-        raise ValueError("Coordinator ticket proposal block must contain a proposals list")
+        raise ValueError("The planner proposal is stale after intervening user feedback or a planner refresh request")
 
-    children, _ = fresh_assessment(control, config)
-    planner_plan = current_planner_plan(control, children, config[1], set(load_project_repos()))
-    if not planner_plan["current"]:
-        raise ValueError("A current PLANNER plan is required before creating proposed tickets")
-    if (
-        str(payload.get("planner_comment_id") or "") != str(planner_plan["comment_id"] or "")
-        or payload.get("planner_input_snapshot_hash") != planner_plan["input_snapshot_hash"]
-        or payload.get("ticket_snapshot_hash") != planner_plan["current_snapshot_hash"]
-    ):
-        raise ValueError("Ticket proposals do not match the latest current PLANNER plan")
-
-    proposals = payload["proposals"]
-    if len(proposals) > 100:
-        raise ValueError("At most 100 proposed tickets can be created from one plan")
     by_id = {}
-    for proposal in proposals:
-        if not isinstance(proposal, dict):
-            raise ValueError("Each ticket proposal must be an object")
-        proposal_id = str(proposal.get("id") or "").upper()
-        if not re.fullmatch(r"P-\d+", proposal_id) or proposal_id in by_id:
-            raise ValueError("Ticket proposal IDs must be unique P-<number> values")
-        summary_value = proposal.get("summary")
-        description_value = proposal.get("description")
-        phase_value = proposal.get("phase")
-        repository_value = proposal.get("repository")
-        if not all(
-            isinstance(item, str)
-            for item in (summary_value, description_value, phase_value, repository_value)
-        ):
-            raise ValueError(f"{proposal_id} must use text values for summary, description, phase, and repository")
-        summary = summary_value.strip()
-        description = description_value.strip()
-        phase = phase_value.strip()
-        repository = repository_value.strip()
-        if not summary or len(summary) > 255 or not description or len(description) > 24000:
-            raise ValueError(f"{proposal_id} needs a summary and description within Jira size limits")
-        if not PHASE_RE.fullmatch(phase):
-            raise ValueError(f"{proposal_id} must use a phase:NN assignment")
-        if not repository:
-            raise ValueError(f"{proposal_id} must name a repository")
-        proposal["id"] = proposal_id
-        proposal["summary"] = summary
-        proposal["description"] = description
-        proposal["phase"] = phase
-        proposal["repository"] = repository
-        by_id[proposal_id] = proposal
+    for planned in planner_plan.get("tickets", []):
+        if not isinstance(planned, dict) or planned.get("action") != "create":
+            continue
+        proposal_id = str(planned.get("id") or "").upper()
+        if not re.fullmatch(r"P-[1-9][0-9]*", proposal_id) or proposal_id in by_id:
+            raise ValueError("Planner task document contains invalid or duplicate proposal IDs")
+        assignment = planner_plan["assignments"].get(proposal_id)
+        if not isinstance(assignment, dict):
+            raise ValueError(f"{proposal_id} has no validated phase and repository assignment")
+        routing = planned.get("routing")
+        if not isinstance(routing, dict):
+            raise ValueError(f"{proposal_id} has no validated routing data")
+        by_id[proposal_id] = {
+            **planned,
+            "id": proposal_id,
+            "phase": assignment.get("phase"),
+            "repository": routing.get("repository"),
+            "lane": routing.get("lane"),
+        }
 
     if selector == "plan":
         selected_ids = list(by_id)
     elif selector.startswith("phase:"):
-        selected_ids = [key for key, proposal in by_id.items() if proposal["phase"].casefold() == selector]
+        selected_ids = [key for key, proposal in by_id.items()
+                        if str(proposal.get("phase") or "").casefold() == selector]
     else:
         selected_ids = [item.upper() for item in selector.split(",")]
         if len(selected_ids) != len(set(selected_ids)):
@@ -1415,8 +1372,6 @@ def create_selection(control: dict, request_comment_id: str, config: tuple[str, 
             raise ValueError(f"Unknown proposal IDs: {', '.join(sorted(unknown))}")
     if not selected_ids:
         raise ValueError("The selected plan or phase has no proposed tickets")
-    if any(not re.fullmatch(r"P-\d+", item) for item in selected_ids):
-        raise ValueError("Selected proposal IDs must use P-<number>")
     if len(selected_ids) > 100:
         raise ValueError("At most 100 proposed tickets can be created from one request")
     selected_proposals = [by_id[item] for item in selected_ids]
@@ -1425,13 +1380,15 @@ def create_selection(control: dict, request_comment_id: str, config: tuple[str, 
         if isinstance(label, str) and label.startswith("repo:")
     }
     for proposal in selected_proposals:
-        repository = proposal["repository"]
+        repository = proposal.get("repository")
+        if not isinstance(repository, str) or not repository:
+            raise ValueError(f"{proposal['id']} must name a repository")
         if repository not in allowed_repositories or repository not in load_project_repos():
             raise ValueError(f"{proposal['id']} repository {repository} is not allowed on the control ticket")
         repository_handoff_labels([repository], config[2])
-    source_comment_id = str(source.get("id") or "")
+    source_comment_id = str(planner_plan["comment_id"])
     if not re.fullmatch(r"[1-9][0-9]*", source_comment_id):
-        raise ValueError("Coordinator proposal comment has no valid Jira comment ID")
+        raise ValueError("Published planner plan has no valid Jira comment ID")
     return selected_proposals, source_comment_id, request_comment_id, False
 
 

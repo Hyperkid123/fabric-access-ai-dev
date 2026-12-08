@@ -1,16 +1,17 @@
 ---
 name: restore-review-ledger
-description: Materialize the tracked review ledger inside the runner when review-only preflight sets ledger_restore to runner.
+description: Materialize validated review state from the review task's Bot Memory document.
 ---
 
-# Restore the tracked review ledger
+# Restore the review task document
 
-For a selected tracked PR with `work.ledger_restore = "runner"`, run from
-`$HOME/app`. In a sandbox, replace `<review-workflow-dir>` below with
-`$HOME/app/instance/rbac-config-review/agent/workflows/review-only`. In the
-legacy runner, use `$HOME/app/data/remote-config/instance/rbac-config-review/agent/workflows/review-only`.
+For selected tracked review, resume, verification, or feedback work with
+`work.ledger_restore = "runner"`, run from `$HOME/app`. In a sandbox, use
+`$HOME/app/instance/rbac-config-review/agent/workflows/review-only`; the legacy
+runner uses `data/remote-config/instance/rbac-config-review/agent/workflows/review-only`.
 Do not depend on `REHOR_SCRIPT_DIR` or assume remote config exists in a sandbox.
-Use the immutable work reference from preflight:
+
+Use the immutable task reference from preflight:
 
 ```sh
 python3 "<review-workflow-dir>/restore_review_ledger.py" \
@@ -19,31 +20,23 @@ python3 "<review-workflow-dir>/restore_review_ledger.py" \
   --review-id '<work.status_review_id>' --task-key '<work.task_key>'
 ```
 
-`repo` is `owner/name`, not a repo key; `number` and `status_review_id` are
-positive integers. The task key must be `review-only:github:<repo>#<number>`.
-The runner reads that exact Bot Memory task, confirms ownership by
-`BOT_INSTANCE_ID` and its tracked `metadata.review_id`, checks both live PR
-SHAs, and reuses the bot-owned status-review ledger decoder. A submitted
-review's ledger may be from an earlier pair; its embedded revision must match
-its own status marker. Do not add a local path, a body, or ledger JSON to the
-preflight reference.
+The helper reads `review-ledger-v1` from that Bot Memory task, validates its
+JSON Schema and semantic invariants, checks instance ownership and the live PR
+revisions, then writes a temporary local ledger for this run. The task document
+is authoritative. GitHub status reviews contain readable summaries and a
+revision marker only; never restore state from a comment body or a legacy local
+ledger path.
 
-Append `--pending` **only** for the existing publication retry path when the
-task has a `pending_publication` for this exact head/base. The CLI checks the
-exact saved prepared body, its revision, counter, digests, and sanitized
-artifacts. It will not reuse a tracked pending GitHub draft with a body,
-comments, or an older commit. It restores the prepared publication JSON,
-ledger, inline comments, risk assessment, context comments, and any finding
-comment links to a fresh local directory. If any required retry artifact is
-unavailable or mismatched, stop and report it; do not rebuild those artifacts,
-run reviewers, or advance the counter.
+Append `--pending` only for a preflight-marked retry of a pending publication
+on the exact head/base pair. The helper checks the saved publication and its
+validated artifacts against the task document, then materializes those retry
+artifacts into a fresh local directory. Use the returned paths as-is; do not
+rebuild review results or advance the review counter. A malformed or missing
+task document, a mismatched publication, or any missing required artifact
+blocks the work item.
 
-On exit 0 the command prints one JSON object: `ledger_path` (absolute local
-file), `update_count` (integer), and `source` (`review` or `pending`). For a
-pending publication retry it also returns `publication_artifacts`, a mapping
-of artifact names to absolute local paths (nullable only for optional context
-comments or links), and `pending_state_path` for the restored local state file.
-Use those exact files for the retry. Do not copy artifact JSON through the
-model or persist local paths in task state. A nonzero exit or missing output
-artifact blocks the work item. Do not fall back to a fresh review or legacy
-task-local path. The helper does not write to GitHub or Bot Memory.
+If the task document is missing but preflight marked an approved explicit
+re-review with `--allow-missing-state`, initialize an empty ledger at count
+zero. This is a new review history; do not recover finding IDs or decisions
+from historical comments. Otherwise stop and ask for the documented fresh
+re-review request. The helper does not write to GitHub or Bot Memory.

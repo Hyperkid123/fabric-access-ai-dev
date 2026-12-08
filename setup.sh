@@ -44,8 +44,9 @@ ubi_dnf=(dnf --disableplugin=subscription-manager --disablerepo='*' --enablerepo
     done
 )
 
-# pipenv — RBAC project uses pipenv for virtualenv and dependency management
-pip3.12 install --no-cache-dir pipenv
+# pipenv — RBAC project uses pipenv for virtualenv and dependency management.
+# jsonschema validates durable planner and review task documents at runtime.
+pip3.12 install --no-cache-dir pipenv jsonschema
 
 # entitlements-api-go requires Go 1.26.5 (goenv preset installs 1.24.2 + 1.25.7)
 export GOENV_ROOT="${GOENV_ROOT:-/usr/local/goenv}"

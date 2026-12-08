@@ -10,7 +10,23 @@ planner is the only persona that drafts or refreshes the technical plan. It
 produces a versioned, validated plan DAG; the coordinator consumes and applies
 the human-approved plan.
 
+The validated plan and repository mappings are stored on the control ticket's
+Bot Memory task as the `planner-plan-v1` JSON task document. Jira comments are
+readable summaries with request receipts; never put YAML/JSON state payloads
+in those comments. Repository mapping is saved before its summary is posted, so
+retries can recover from a partial Jira write. The document keeps the previous
+published plan while a new repository review is pending. JSON Schema and
+semantic contracts are checked before each task-document create, update, and
+read.
+
 1. Use the `control_key` and `comment_id` supplied by Rehor's coordinator preflight.
+   The planner workflow creates its Bot Memory task record on first use: it
+   checks instance capacity, adds the Jira task if absent, and verifies the
+   task belongs to this Coordinator instance. Rehor preflight reads existing
+   tasks and documents; it does not create planner tasks. A missing document
+   on a genuinely new task starts a fresh plan. For an existing project with
+   earlier planner activity, wait for the coordinator's explicit fresh-plan
+   request before rebuilding missing state.
    Build the context using the workflow script in the synced configuration:
 
    ```sh
@@ -190,8 +206,8 @@ even if details or repository mapping are missing; mark uncertain readiness
 checks false, keep affected tickets human-routed, and link blocking questions.
 
 The published Jira message presents **Questions**, **Coverage matrix**, and
-**Diff** in that order. The versioned YAML is embedded in the Jira comment,
-which is the durable copy; a local plan file is disposable. A comment with
+**Diff** in that order. The task document is the durable structured plan; the
+Jira comment is a readable summary with a request receipt only. A comment with
 unanswered questions is not executable. The coordinator applies
 `dev-bot-needs-info` to tickets named by open questions and removes it after a
 revised plan resolves them.
@@ -213,6 +229,13 @@ with `PLANNER:`. The planner never writes Jira tickets or labels. The
 coordinator's deterministic tracker writer applies only approved diff items.
 Report the result in the cycle status and use the script result as the source
 of truth.
+
+If Bot Memory has no planner document, treat a genuinely new plan request as
+fresh and create a new document from the current Jira tickets and available
+context. Do not import an older plan embedded in a Jira comment. For an
+existing project, the coordinator requests a new `PLANNER: /coord plan`
+comment before replacing missing state; that request is the explicit
+reinitialization trigger.
 
 Project documentation is read from the parent when repository labels are
 present. When no repository labels are present, use documentation declared on

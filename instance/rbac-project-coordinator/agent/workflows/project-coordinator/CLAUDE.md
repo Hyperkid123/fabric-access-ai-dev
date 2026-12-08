@@ -7,11 +7,16 @@ dependency handling, PR review, completion, and Jira recovery rules.
 
 The key contract is:
 
-- Jira is canonical. Local memory is a disposable cache.
+- Jira is canonical for ticket and workflow state. The validated
+  `planner-plan-v1` Bot Memory task document is canonical for the structured
+  plan; comments contain a readable summary and receipt only.
 - Planner drafts and validates `plan.vN.yaml`; the human answers blocking
   questions and approves all or selected diff IDs on the control ticket.
 - Coordinator actions apply only fully approved, current plan changes. Never
   dispatch while questions remain or the Jira snapshot differs from the plan.
+- If a prior planner document is missing, never rebuild the plan from old
+  comments. Ask for one fresh `PLANNER: /coord plan` request and wait for its
+  new validated task document.
 - On each coordinator scan after a plan publication, run `sync-needs-info`:
   label same-Team Epic tickets named by open planner questions with
   `dev-bot-needs-info`, and clear the label when the latest plan resolves them.

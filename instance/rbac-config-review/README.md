@@ -368,7 +368,7 @@ flowchart TD
     Merge -->|No findings or fixes to check| Evidence
     Snapshot --> Workers
     Snapshot --> Detector
-    Prior["Prior public-safe ledger<br/>in GitHub status review"] --> Runner
+    Prior["Prior validated ledger<br/>in Bot Memory task document"] --> Runner
     Prior --> Verify
     Detector --> Publish
     Verify --> Evidence["review_evidence.py<br/>AI cost: $0"]
@@ -376,7 +376,7 @@ flowchart TD
     Publish --> GitHub["GitHub PR summary + inline comments<br/>expandable review-comment cards"]
     Publish --> Approval["dev-bot-review-approved<br/>empty or fully addressed ledger"]
     Publish --> Memory
-    GitHub -.->|next cycle restores ledger| Prior
+    Memory -.->|next cycle restores ledger| Prior
 
     classDef script fill:#e2e3e5,stroke:#6c757d,color:#000;
     classDef model fill:#f8d7da,stroke:#a94442,color:#000;
@@ -386,8 +386,9 @@ flowchart TD
 
 Gray boxes are deterministic scripts; the red boxes call models. AI cost labels
 are relative token-spend estimates, not dollar prices. The bot reviews one PR
-per cycle. GitHub's status review carries the durable finding ledger;
-bot-memory tracks task progress and review metadata.
+per cycle. The `review-ledger-v1` Bot Memory task document carries the durable
+findings ledger and risk assessment; GitHub status reviews contain the
+human-readable summary without embedded JSON or YAML state.
 
 #### AI cost and context by stage
 
@@ -534,10 +535,15 @@ tokens to that agent's prompt.
 7. **Publish and save progress.** The bot posts or updates an anchored inline
    thread for each confirmed finding, posts context questions separately,
    then creates or updates one status summary with finding IDs, severity,
-   dimension, state, and inline links. The status review includes a compressed
-   public-safe ledger in an HTML comment; GitHub users with PR access can read
-   that content through its API. The bot updates task state with the review ID,
-   reviewed SHAs, counters, and comment watermarks. The task becomes `done`
+   dimension, state, and inline links. The bot validates the ledger against its
+   JSON Schema and semantic checks, then stores it in the PR's Bot Memory task
+   document. Existing comment payloads are not migrated. A genuinely new PR
+   starts with an empty ledger. If an existing PR has no saved document,
+   preflight posts one request for `/review-bot re-review`; after the usual
+   member approval, the bot starts a fresh ledger and a new status review. The
+   bot updates task
+   metadata with the review ID, reviewed SHAs, counters, and comment
+   watermarks. The task becomes `done`
    only after GitHub confirms that the PR merged.
 
 | Stage | Main data passed forward |

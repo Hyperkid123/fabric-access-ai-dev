@@ -16,8 +16,9 @@ from urllib.parse import quote
 from impact_analysis import make_impact_report, parse_file_inventory
 from review_config import github_markdown_url, github_repo_url, load_config
 from review_comment_footer import LEARNING_REQUEST, status_url
-from review_ledger import LedgerPayloadMissing, decode_body, risk_assessment_from_body
+from review_ledger import status_summary
 from review_skills import prepare as prepare_review
+from task_document_state import read_state
 
 STOP_WORDS = {
     "about", "after", "before", "config", "const", "false", "function",
@@ -160,12 +161,16 @@ def build_review_context(repo: str, pr_number: int, review_id: int | None) -> di
             or review.get("html_url") != status_url(repo, pr_number, review_id)):
         raise ContextError("Tracked status review is unavailable or not owned by this bot")
 
-    findings = None
-    try:
-        findings = decode_body(body, repo, pr_number)["findings"]
-    except LedgerPayloadMissing:
-        pass
-    risk_assessment = risk_assessment_from_body(body)
+    task_key = f"review-only:github:{repo}#{pr_number}"
+    state = read_state(task_key, repo, pr_number)
+    if state is None:
+        raise ContextError(
+            "Saved review state is missing from Bot Memory. Existing comment payloads are not imported; "
+            "request /review-bot re-review to create a fresh ledger."
+        )
+    stored = state["data"]
+    findings = stored["findings"]
+    risk_assessment = stored["risk_assessment"]
     public_body = re.sub(
         r"\n*<!-- dev-review-bot:review-ledger:v1:[A-Za-z0-9_-]+ -->\s*\Z", "", body
     ).strip()
@@ -204,6 +209,7 @@ def build_review_context(repo: str, pr_number: int, review_id: int | None) -> di
         "status_review_id": review_id,
         "status_review_url": status_url(repo, pr_number, review_id),
         "status_review_body": public_body,
+        "status_summary": status_summary(public_body),
         "findings": findings,
         "risk_assessment": risk_assessment,
         "finding_threads": thread_comments,
