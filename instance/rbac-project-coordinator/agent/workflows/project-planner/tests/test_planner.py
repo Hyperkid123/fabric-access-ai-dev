@@ -285,7 +285,7 @@ def test_build_to_publish_continuity(planner, coordinator, jira, monkeypatch, tm
                 "clear_goal", "verifiable_done", "one_pr_scope", "touched_modules_known", "dependencies_known",
             ]},
         }],
-        "questions": [], "diff": [],
+        "questions": [], "assumptions": [], "diff": [],
     }
     manifest_path.with_name("plan.v1.yaml").write_text(json.dumps(plan))
     review_path = manifest_path.with_name("repository-review.yaml")
@@ -302,12 +302,6 @@ def test_build_to_publish_continuity(planner, coordinator, jira, monkeypatch, tm
     monkeypatch.setattr(planner, "call", post)
     assert planner.publish_repository_review(manifest_path, review_path)["status"] == "ready"
     posted.clear()
-    result = planner.publish(manifest_path)
-    assert result["status"] == "published"
-    assert posted[0]["issue_key"] == "RHCLOUD-101"
-    assert "Technical plan for RHCLOUD-100" in posted[0]["comment"]
-    assert f"{coordinator.PLANNER_RECEIPT} 504" in posted[0]["comment"]
-    store["RHCLOUD-101"]["fields"]["comment"]["comments"].pop()
 
     # A tampered manifest parent is revalidated against the live control parent.
     manifest["parent_key"] = "RHCLOUD-102"
@@ -348,6 +342,14 @@ def test_build_to_publish_continuity(planner, coordinator, jira, monkeypatch, tm
     manifest_path.write_text(json.dumps(manifest))
     with pytest.raises((ValueError, RuntimeError), match="parent"):
         planner.publish(manifest_path)
+    manifest["parent"] = {"key": "RHCLOUD-100"}
+    manifest_path.write_text(json.dumps(manifest))
+
+    result = planner.publish(manifest_path)
+    assert result["status"] == "published"
+    assert posted[0]["issue_key"] == "RHCLOUD-101"
+    assert "Technical plan for RHCLOUD-100" in posted[0]["comment"]
+    assert f"{coordinator.PLANNER_RECEIPT} 504" in posted[0]["comment"]
 
 
 def test_legacy_build_to_publish_context_gap(planner, coordinator, jira, monkeypatch, tmp_path):

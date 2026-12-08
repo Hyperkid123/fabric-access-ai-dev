@@ -64,7 +64,7 @@
         "properties": {
           "published_comment_id": { "type": "null" },
           "plan": { "$ref": "#/$defs/plan" },
-          "repository_review": { "$ref": "#/$defs/repositoryReview" },
+          "repository_review": { "anyOf": [{ "$ref": "#/$defs/repositoryReview" }, { "type": "null" }] },
           "pending_repository_review": { "type": "null" }
         }
       }
@@ -75,7 +75,7 @@
         "properties": {
           "published_comment_id": { "type": "string", "pattern": "^[1-9][0-9]*$" },
           "plan": { "$ref": "#/$defs/plan" },
-          "repository_review": { "$ref": "#/$defs/repositoryReview" },
+          "repository_review": { "anyOf": [{ "$ref": "#/$defs/repositoryReview" }, { "type": "null" }] },
           "pending_repository_review": { "type": "null" }
         }
       }
@@ -86,7 +86,7 @@
     "validationManifest": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["plan_version", "parent", "ticket_snapshot_hash", "implementation_tickets", "available_repositories"],
+      "required": ["plan_version", "parent", "ticket_snapshot_hash", "implementation_tickets", "available_repositories", "context_available"],
       "properties": {
         "plan_version": { "type": "integer", "minimum": 1 },
         "parent": {
@@ -108,7 +108,10 @@
             "additionalProperties": true
           }
         },
-        "available_repositories": { "type": "array", "items": { "$ref": "#/$defs/text" }, "uniqueItems": true }
+        "available_repositories": { "type": "array", "items": { "$ref": "#/$defs/text" }, "uniqueItems": true },
+        "context_available": { "type": "boolean" },
+        "answers": { "type": "array", "items": { "type": "object" } },
+        "prior_questions": { "type": "array", "items": { "type": "object" } }
       }
     },
     "repositoryTicket": {
@@ -220,7 +223,7 @@
         "input_snapshot_hash": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
         "project_goal": { "$ref": "#/$defs/text" },
         "technical_design": { "$ref": "#/$defs/text" },
-        "criteria": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/criterion" } },
+        "criteria": { "type": "array", "items": { "$ref": "#/$defs/criterion" } },
         "tickets": { "type": "array", "items": { "$ref": "#/$defs/ticket" } },
         "questions": { "type": "array", "items": { "$ref": "#/$defs/question" } },
         "assumptions": { "type": "array", "items": { "$ref": "#/$defs/text" } },

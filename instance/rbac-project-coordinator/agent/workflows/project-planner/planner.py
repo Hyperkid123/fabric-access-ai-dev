@@ -44,7 +44,7 @@ from coordinator_helpers import (  # noqa: E402
     value,
 )
 from plan_contract import load_plan, render_approval_sections, validate_plan  # noqa: E402
-from task_document_state import ensure_task_record, read_state, store_state  # noqa: E402
+from planner_task_document_state import ensure_task_record, read_state, store_state  # noqa: E402
 from repository_review import render_review, validate_review  # noqa: E402
 
 COMMENT_LIMIT = 100
@@ -364,6 +364,9 @@ def repository_review_record(manifest: dict, review: dict, needs_info: list[str]
             "ticket_snapshot_hash": manifest["ticket_snapshot_hash"],
             "implementation_tickets": manifest.get("implementation_tickets", []),
             "available_repositories": manifest.get("available_repositories", []),
+            "context_available": manifest.get("context_available", True),
+            "answers": manifest.get("answers", []),
+            "prior_questions": manifest.get("prior_questions", []),
         },
         "repository_label_hints": sorted(repository_label_hints(manifest)),
         "tickets": review["tickets"],
@@ -374,9 +377,10 @@ def repository_review_record(manifest: dict, review: dict, needs_info: list[str]
 
 def stage_repository_review(manifest: dict, record: dict) -> dict:
     control_key = manifest["control_key"]
+    parent_key_value = record["validation_manifest"]["parent"]["key"]
+    ensure_task_record(control_key, control_key, parent_key_value)
     saved = read_state(control_key, (manifest.get("parent") or {}).get("key"))
     if saved is None:
-        parent_key_value = record["validation_manifest"]["parent"]["key"]
         state = {
             "schema_version": 1,
             "task_key": control_key,
@@ -612,6 +616,9 @@ def publish(manifest_path: Path) -> dict:
             "ticket_snapshot_hash": manifest["ticket_snapshot_hash"],
             "implementation_tickets": manifest.get("implementation_tickets", []),
             "available_repositories": manifest.get("available_repositories", []),
+            "context_available": manifest.get("context_available", True),
+            "answers": manifest.get("answers", []),
+            "prior_questions": manifest.get("prior_questions", []),
         },
         "repository_review": repository_review,
         "previous_repository_review": previous_repository_review,

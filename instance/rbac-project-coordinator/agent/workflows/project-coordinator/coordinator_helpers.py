@@ -7,6 +7,7 @@ import json
 import os
 import re
 import stat
+import sys
 from collections import defaultdict
 from functools import lru_cache
 from pathlib import Path
@@ -736,7 +737,7 @@ def current_planner_plan(
     planner_dir = Path(__file__).resolve().parents[1] / "project-planner"
     if str(planner_dir) not in sys.path:
         sys.path.insert(0, str(planner_dir))
-    from task_document_state import read_state
+    from planner_task_document_state import read_state
 
     stored = read_state(key_of(control), parent_key(control))
     if stored is None or stored["data"].get("status") != "published":

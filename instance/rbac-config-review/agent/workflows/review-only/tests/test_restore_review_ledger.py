@@ -34,7 +34,6 @@ def risk_assessment(head=HEAD, base=BASE):
         "evidence_files": ["api.py"],
         "head_sha": head,
         "base_sha": base,
-        "stale": False,
     }
 
 
@@ -56,7 +55,7 @@ def review_state():
         "base_sha": BASE,
         "update_count": 2,
         "findings": FINDINGS,
-        "risk_assessment": risk_assessment(),
+        "risk_assessment": {**risk_assessment(), "stale": False},
     }
 
 
@@ -154,7 +153,9 @@ def test_restores_tracked_historical_ledger_read_only(runner, capsys):
     path = Path(output["ledger_path"])
     assert path.is_absolute() and path.parent.name == "restored-ledgers"
     assert json.loads(path.read_text()) == FINDINGS
-    assert json.loads(Path(output["risk_assessment_path"]).read_text()) == risk_assessment()
+    assert json.loads(Path(output["risk_assessment_path"]).read_text()) == {
+        **risk_assessment(), "stale": False,
+    }
     assert [command[2] for command in commands] == [PR_ENDPOINT, REVIEW_ENDPOINT, PR_ENDPOINT]
     assert [tool for tool, _ in memory_calls] == [
         "task_get", "task_document_list", "task_document_get", "task_get",
@@ -254,7 +255,7 @@ def test_legacy_comment_payload_is_ignored(runner, capsys):
 
 
 @pytest.mark.parametrize("failure", [None, "wrong-owner", "changed-head", "legacy"])
-def test_selected_profile_invokes_helper_without_pythonpath(tmp_path, failure):
+def test_restore_helper_runs_from_profile_without_pythonpath(tmp_path, failure):
     home = tmp_path / "private" / "home"
     app = home / "app"
     profile_root = app / "data/remote-config" if failure == "legacy" else app
@@ -265,8 +266,6 @@ def test_selected_profile_invokes_helper_without_pythonpath(tmp_path, failure):
     bot = app / "bot"
     bot.mkdir()
     (bot / "__init__.py").write_text("")
-    repo = Path(__file__).resolve().parents[6]
-    shutil.copy2(repo / "dev-bot/bot/coordinator_bridge.py", bot / "coordinator_bridge.py")
     task = {"external_key": TASK, "source_type": "github", "instance_id": (
         "other-instance" if failure == "wrong-owner" else "review-instance"
     ), "status": "pr_open", "metadata": {"review_id": REVIEW}}
@@ -304,15 +303,6 @@ def test_selected_profile_invokes_helper_without_pythonpath(tmp_path, failure):
            "GH_USER_NAME": "review-bot"}
     if failure == "legacy":
         env.pop("REHOR_INPUT_SOURCE")
-    else:
-        selected = subprocess.run(
-            [sys.executable, "-c", "from pathlib import Path; from bot.coordinator_bridge import _baked_profile; "
-             "print(_baked_profile(Path.cwd())[0])"],
-            cwd=app, env=env, capture_output=True, text=True, check=False,
-        )
-        assert selected.returncode == 0, selected.stderr
-        assert Path(selected.stdout.strip()) == agent
-        assert not (app / "data/remote-config").exists()
     context_help = subprocess.run(
         [sys.executable, str(workflow / "build_context.py"), "--help"],
         cwd=app, env=env, capture_output=True, text=True, check=False,

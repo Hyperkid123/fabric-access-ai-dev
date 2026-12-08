@@ -7,9 +7,10 @@ import hashlib
 import json
 import os
 import re
+import sys
 from pathlib import Path
 
-from memory_tools import resolve_memory_tools
+from planner_memory_tools import resolve_memory_tools
 
 DOC_NAME = "planner-plan-v1"
 SCHEMA_PATH = Path(__file__).parent / "schemas" / "planner-plan.schema.json"
@@ -120,19 +121,23 @@ def validate_state(value: object, control_key: str, parent_key: str | None = Non
             raise TaskDocumentError("Planner plan version or ticket snapshot hash is inconsistent")
         if plan["epic_key"] != value["parent_key"]:
             raise TaskDocumentError("Planner plan Epic does not match the task document parent")
-        review = _validate_repository_review(value["repository_review"], published=True)
-        if (
-            review["request_comment_id"] != value["request_comment_id"]
-            or review["plan_version"] != value["plan_version"]
-            or review["ticket_snapshot_hash"] != value["input_snapshot_hash"]
-            or review["validation_manifest"] != manifest
-            or review["ticket_snapshot"] != value["ticket_snapshot"]
-        ):
-            raise TaskDocumentError("Planner plan and repository review do not match")
+        review_record = value["repository_review"]
+        if review_record is None:
+            if manifest["implementation_tickets"]:
+                raise TaskDocumentError("Planner plans with existing tickets require a repository review")
+        else:
+            review = _validate_repository_review(review_record, published=True)
+            if (
+                review["request_comment_id"] != value["request_comment_id"]
+                or review["plan_version"] != value["plan_version"]
+                or review["ticket_snapshot_hash"] != value["input_snapshot_hash"]
+                or review["validation_manifest"] != manifest
+                or review["ticket_snapshot"] != value["ticket_snapshot"]
+            ):
+                raise TaskDocumentError("Planner plan and repository review do not match")
         # The JSON Schema checks shape; this contract checks cross-field planning
         # rules: proposal IDs, dependencies, readiness, routing, criteria, and graph.
         planner_dir = Path(__file__).parent
-        import sys
         if str(planner_dir) not in sys.path:
             sys.path.insert(0, str(planner_dir))
         from plan_contract import validate_plan
@@ -164,11 +169,13 @@ def validate_state(value: object, control_key: str, parent_key: str | None = Non
     return value
 
 
-def _memory_task(memory_call, control_key: str) -> tuple[dict, list[dict]]:
+def _memory_task(memory_call, control_key: str, *, allow_missing: bool = False) -> tuple[dict | None, list[dict]]:
     instance_id = os.environ.get("BOT_INSTANCE_ID", "")
     if not instance_id:
         raise TaskDocumentError("BOT_INSTANCE_ID is required for planner task documents")
     task = memory_call("task_get", {"external_key": control_key, "source_type": "jira"})
+    if task is None and allow_missing:
+        return None, []
     if (
         not isinstance(task, dict)
         or task.get("external_key") != control_key
@@ -235,7 +242,9 @@ def ensure_task_record(control_key: str, title: str, parent_key: str) -> dict:
 def read_state(control_key: str, parent_key: str | None = None) -> dict | None:
     memory_call, cleanup = resolve_memory_tools()
     try:
-        _task, documents = _memory_task(memory_call, control_key)
+        task, documents = _memory_task(memory_call, control_key, allow_missing=True)
+        if task is None:
+            return None
         if not any(item.get("name") == DOC_NAME for item in documents):
             return None
         result = memory_call("task_document_get", {

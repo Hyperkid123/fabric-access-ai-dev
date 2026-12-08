@@ -94,8 +94,14 @@ def pending_payload(metadata: dict, repo: str, pr: int, head: str, base: str,
         raise RestoreError("Pending publication ledger does not match its revision or count")
     try:
         artifacts = validate_bundle(pending.get("publication_artifacts"), repo, pr, head, base)
+        risk_assessment = state["risk_assessment"]
+        stored_risk = (
+            {key: value for key, value in risk_assessment.items() if key != "stale"}
+            if isinstance(risk_assessment, dict) and risk_assessment.get("stale") is False
+            else risk_assessment
+        )
         if (artifacts["ledger"] != state["findings"]
-                or artifacts["risk_assessment"] != state["risk_assessment"]):
+                or artifacts["risk_assessment"] != stored_risk):
             raise ArtifactError("Pending publication artifacts do not match the task document")
         artifact_paths = materialize(
             pending.get("publication_artifacts"), Path("data/review-context/restored-publications")
@@ -229,8 +235,8 @@ def restore(repo: str, pr: int, head: str, base: str, review_id: int | None,
         "pr_summary": payload.get("status_summary"),
     }
     if use_pending:
-        result["publication_artifacts"] = payload["artifact_paths"]
-        result["pending_state_path"] = payload["pending_state_path"]
+        result["publication_artifacts"] = pending["artifact_paths"]
+        result["pending_state_path"] = pending["pending_state_path"]
     return result
 
 

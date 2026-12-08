@@ -558,7 +558,7 @@ def sync_needs_info(request: dict, config: tuple[str, str, str]) -> dict:
     planner_dir = Path(__file__).resolve().parents[1] / "project-planner"
     if str(planner_dir) not in sys.path:
         sys.path.insert(0, str(planner_dir))
-    from task_document_state import read_state
+    from planner_task_document_state import read_state
 
     stored = read_state(key_of(control), parent_key(control))
     if stored is not None:
