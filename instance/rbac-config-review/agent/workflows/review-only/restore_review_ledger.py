@@ -147,6 +147,32 @@ def tracked_review(repo: str, pr: int, review_id: int, bot: str) -> str:
     return status_summary(body)
 
 
+def require_pending_review(repo: str, pr: int, review_id: int, head: str, bot: str) -> None:
+    result = subprocess.run(
+        ["gh", "api", f"repos/{repo}/pulls/{pr}/reviews/{review_id}"],
+        capture_output=True, text=True, timeout=30, check=False,
+    )
+    if result.returncode:
+        raise RestoreError("Could not read the pending GitHub review")
+    review = json.loads(result.stdout)
+    author = (review.get("user") or {}).get("login") if isinstance(review, dict) else None
+    if (not isinstance(author, str) or author.casefold() != bot.casefold()
+            or review.get("state") != "PENDING" or review.get("body") != ""
+            or review.get("commit_id") != head):
+        raise RestoreError("Tracked pending review is not an empty draft for this bot and revision")
+    comments_result = subprocess.run(
+        ["gh", "api", f"repos/{repo}/pulls/{pr}/reviews/{review_id}/comments",
+         "--paginate", "--slurp"],
+        capture_output=True, text=True, timeout=30, check=False,
+    )
+    if comments_result.returncode:
+        raise RestoreError("Could not inspect pending GitHub review comments")
+    pages = json.loads(comments_result.stdout)
+    if (not isinstance(pages, list) or any(not isinstance(page, list) for page in pages)
+            or any(pages)):
+        raise RestoreError("Tracked pending review has comments and cannot be reused")
+
+
 def restore(repo: str, pr: int, head: str, base: str, review_id: int | None,
             task_key: str, use_pending: bool = False,
             allow_missing_state: bool = False) -> dict:
@@ -177,6 +203,9 @@ def restore(repo: str, pr: int, head: str, base: str, review_id: int | None,
     payload = stored["data"]
     metadata = task_metadata(task_key, review_id)
     if use_pending:
+        if review_id is None:
+            raise RestoreError("Pending publication requires a tracked review ID")
+        require_pending_review(repo, pr, review_id, head, bot_login())
         pending = pending_payload(metadata, repo, pr, head, base, payload)
         payload["status_summary"] = pending["status_summary"]
     elif review_id is not None:

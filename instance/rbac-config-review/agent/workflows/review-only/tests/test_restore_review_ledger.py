@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from publication_artifacts import digest  # noqa: E402
 import restore_review_ledger as restore  # noqa: E402
-from review_ledger import append_to_body, encode_risk_assessment  # noqa: E402
+import task_document_state as task_state  # noqa: E402
 
 
 REPO = "org/rbac"
@@ -34,17 +34,30 @@ def risk_assessment(head=HEAD, base=BASE):
         "evidence_files": ["api.py"],
         "head_sha": head,
         "base_sha": base,
+        "stale": False,
     }
 
 
 def body(head=HEAD, base=BASE, count=2):
-    risk_marker = encode_risk_assessment(risk_assessment(head, base))
-    return append_to_body(
+    return (
         f"## Review {count + 1}\n\nAdjust defaults.\n\n"
-        f"Change risk: Low\n\n{risk_marker}\n\n"
-        f"<!-- dev-review-bot:fabric-access-review:{head}:{base} -->",
-        REPO, PR, head, base, count, FINDINGS,
+        "Change risk: Low\n\n"
+        f"<!-- dev-review-bot:fabric-access-review:{head}:{base} -->"
     )
+
+
+def review_state():
+    return {
+        "schema_version": 1,
+        "task_key": TASK,
+        "repo": REPO,
+        "pr": PR,
+        "head_sha": HEAD,
+        "base_sha": BASE,
+        "update_count": 2,
+        "findings": FINDINGS,
+        "risk_assessment": risk_assessment(),
+    }
 
 
 def artifact_bundle():
@@ -85,8 +98,25 @@ def runner(monkeypatch, tmp_path):
     }
     task = {"external_key": TASK, "source_type": "github", "instance_id": "review-instance",
             "status": "in_progress", "metadata": {"review_id": REVIEW, "pending_publication": pending}}
-    memory_call, cleanup = Mock(return_value=task), Mock()
+    document = {
+        "id": 91, "revision": 1, "name": "review-ledger-v1", "external_key": TASK,
+        "source_type": "github", "data": review_state(),
+    }
+    memory_calls = []
+
+    def memory_call(tool, arguments):
+        memory_calls.append((tool, arguments))
+        if tool == "task_get":
+            return task
+        if tool == "task_document_list":
+            return [] if task.get("missing_document") else [{"name": "review-ledger-v1"}]
+        if tool == "task_document_get":
+            return document
+        raise AssertionError(tool)
+
+    cleanup = Mock()
     monkeypatch.setattr(restore, "resolve_memory_tools", lambda: (memory_call, cleanup))
+    monkeypatch.setattr(task_state, "resolve_memory_tools", lambda: (memory_call, cleanup))
     monkeypatch.setattr(subprocess, "run", gh)
     monkeypatch.setenv("GH_USER_NAME", "Review-Bot")
     monkeypatch.setenv("BOT_INSTANCE_ID", "review-instance")
@@ -94,24 +124,29 @@ def runner(monkeypatch, tmp_path):
     monkeypatch.setattr(sys, "argv", ["restore_review_ledger.py", "--repo", REPO, "--pr", str(PR),
                                      "--head-sha", HEAD, "--base-sha", BASE, "--review-id", str(REVIEW),
                                      "--task-key", TASK])
-    return task, responses, commands, memory_call, cleanup
+    return task, document, responses, commands, memory_calls, cleanup
 
 
 def test_restores_tracked_historical_ledger_read_only(runner, capsys):
-    _, _, commands, memory_call, cleanup = runner
+    _, _, _, commands, memory_calls, cleanup = runner
     restore.main()
     output = json.loads(capsys.readouterr().out)
-    assert output == {"ledger_path": output["ledger_path"], "source": "review", "update_count": 2}
+    assert output["source"] == "review"
+    assert output["update_count"] == 2
+    assert output["pr_summary"] == "Adjust defaults."
     path = Path(output["ledger_path"])
     assert path.is_absolute() and path.parent.name == "restored-ledgers"
     assert json.loads(path.read_text()) == FINDINGS
+    assert json.loads(Path(output["risk_assessment_path"]).read_text()) == risk_assessment()
     assert [command[2] for command in commands] == [PR_ENDPOINT, REVIEW_ENDPOINT, PR_ENDPOINT]
-    memory_call.assert_called_once_with("task_get", {"external_key": TASK, "source_type": "github"})
-    cleanup.assert_called_once_with()
+    assert [tool for tool, _ in memory_calls] == [
+        "task_get", "task_document_list", "task_document_get", "task_get",
+    ]
+    assert cleanup.call_count == 2
 
 
 def test_restores_validated_body_for_pending_retry(runner, capsys):
-    _, responses, commands, _, _ = runner
+    _, _, responses, commands, _, _ = runner
     responses[REVIEW_ENDPOINT].update(state="PENDING", body="", commit_id=HEAD)
     sys.argv.append("--pending")
     restore.main()
@@ -127,10 +162,10 @@ def test_restores_validated_body_for_pending_retry(runner, capsys):
 
 
 @pytest.mark.parametrize("failure", ["wrong-task", "paused", "wrong-id", "wrong-author", "base-changed",
-                                     "head-changed", "missing", "malformed", "wrong-repo", "pending-mismatch",
+                                     "head-changed", "missing-document", "pending-mismatch",
                                      "pending-body-mismatch", "pending-comments", "pending-stale-draft"])
 def test_fails_closed_without_materializing_anything(runner, capsys, failure):
-    task, responses, _, _, _ = runner
+    task, _, responses, _, _, _ = runner
     review = responses[REVIEW_ENDPOINT]
     pending = task["metadata"]["pending_publication"]
     if failure == "wrong-task":
@@ -144,16 +179,8 @@ def test_fails_closed_without_materializing_anything(runner, capsys, failure):
         sys.argv.append("--pending")
     elif failure in {"base-changed", "head-changed"}:
         responses[PR_ENDPOINT][failure.split("-")[0]]["sha"] = OLD
-    elif failure == "missing":
-        review["body"] = "Legacy review; no ledger."
-    elif failure == "malformed":
-        review["body"] = "<!-- dev-review-bot:review-ledger:v1:! -->"
-        sys.argv.append("--pending")
-    elif failure == "wrong-repo":
-        review["body"] = append_to_body(
-            f"## Review 1\n\n<!-- dev-review-bot:fabric-access-review:{HEAD}:{BASE} -->",
-            "other/repo", PR, HEAD, BASE, 0, [],
-        )
+    elif failure == "missing-document":
+        task["missing_document"] = True
     else:
         sys.argv.append("--pending")
         if failure == "pending-mismatch":
@@ -175,6 +202,17 @@ def test_fails_closed_without_materializing_anything(runner, capsys, failure):
     assert not Path("data").exists()
 
 
+def test_legacy_comment_payload_is_ignored(runner, capsys):
+    _, _, responses, _, _, _ = runner
+    responses[REVIEW_ENDPOINT]["body"] = (
+        "## Review 3\n\nOld human-readable summary.\n"
+        "<!-- dev-review-bot:review-ledger:v1:malformed -->"
+    )
+    restore.main()
+    output = json.loads(capsys.readouterr().out)
+    assert json.loads(Path(output["ledger_path"]).read_text()) == FINDINGS
+
+
 @pytest.mark.parametrize("failure", [None, "wrong-owner", "changed-head", "legacy"])
 def test_selected_profile_invokes_helper_without_pythonpath(tmp_path, failure):
     home = tmp_path / "private" / "home"
@@ -192,9 +230,19 @@ def test_selected_profile_invokes_helper_without_pythonpath(tmp_path, failure):
     task = {"external_key": TASK, "source_type": "github", "instance_id": (
         "other-instance" if failure == "wrong-owner" else "review-instance"
     ), "status": "pr_open", "metadata": {"review_id": REVIEW}}
+    document = {
+        "id": 91, "revision": 1, "name": "review-ledger-v1", "external_key": TASK,
+        "source_type": "github", "data": review_state(),
+    }
     (bot / "memory_mcp.py").write_text(
         "import json\n"
-        f"def memory_call(*args): return json.loads({json.dumps(json.dumps(task))})\n"
+        f"task = json.loads({json.dumps(json.dumps(task))})\n"
+        f"document = json.loads({json.dumps(json.dumps(document))})\n"
+        "def memory_call(tool, arguments):\n"
+        "    if tool == 'task_get': return task\n"
+        "    if tool == 'task_document_list': return [{'name': 'review-ledger-v1'}]\n"
+        "    if tool == 'task_document_get': return document\n"
+        "    raise AssertionError(tool)\n"
         "def memory_cleanup(): pass\n"
     )
     responses = {
