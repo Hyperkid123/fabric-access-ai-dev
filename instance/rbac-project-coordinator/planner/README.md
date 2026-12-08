@@ -36,6 +36,12 @@ inferred. Inferred criteria, tickets with no criterion coverage, and open
 scope/design choices become human questions. The plan records assumptions;
 when one proves false, the planner revises the affected portion.
 
+For each existing same-Team child ticket, the planner context includes the
+full description and any Jira field named **Acceptance Criteria** or **AC**.
+Use these details to clarify the ticket's scope and preserve its requirements
+when refining or splitting it. Surface conflicts with the parent criteria as
+blocking questions.
+
 ## Definition of Ready and Definition of Done
 
 Every ticket must pass these Definition of Ready checks before publication:

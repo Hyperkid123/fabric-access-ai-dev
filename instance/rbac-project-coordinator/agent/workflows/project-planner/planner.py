@@ -22,6 +22,7 @@ from actions import (  # noqa: E402
 from jira_mcp import jira_call, jira_cleanup  # noqa: E402
 from coordinator_helpers import (  # noqa: E402
     PLANNER_RECEIPT,
+    acceptance_criteria_fields,
     bot_team_config,
     comment_body,
     comments,
@@ -57,6 +58,8 @@ def in_sandbox() -> bool:
 
 def plain_text(value: object) -> str:
     """Read Jira Server text and Jira Cloud's Atlassian Document Format."""
+    if isinstance(value, list):
+        return "\n".join(text for item in value if (text := plain_text(item)).strip())
     if isinstance(value, str):
         if value.lstrip().startswith("{"):
             try:
@@ -110,6 +113,11 @@ def issue_context(issue: dict) -> dict:
         "key": key_of(issue),
         "summary": plain_text(value(issue, "summary")),
         "description": plain_text(value(issue, "description")),
+        "acceptance_criteria": [
+            {"field": item["field"], "text": text}
+            for item in acceptance_criteria_fields(issue)
+            if (text := plain_text(item["value"]).strip())
+        ],
         "repo_labels": sorted({
             label for label in labels(issue)
             if isinstance(label, str) and label.startswith("repo:")

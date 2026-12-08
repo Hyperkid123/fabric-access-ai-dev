@@ -87,6 +87,12 @@ recursively into one-PR tickets.
    clarifies, or drops it.
 2. Map tickets to criteria. Record covered, partially covered, or gap status.
    Refine/split coarse tickets and propose tickets for uncovered criteria.
+   For each existing same-Team child, use its full description and any
+   `acceptance_criteria` fields in the manifest to capture ticket-specific
+   requirements and clarify the intended scope. Preserve those requirements
+   when refining or splitting work. If they conflict with the parent criteria
+   or leave scope ambiguous, raise a blocking question instead of silently
+   choosing an interpretation.
 3. Reverse-check the tickets. A ticket that covers no criterion must have a
    blocking scope question so the human can confirm it is out of scope or add
    a missing Epic criterion.
