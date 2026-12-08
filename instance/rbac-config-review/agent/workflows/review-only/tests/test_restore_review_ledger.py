@@ -76,6 +76,23 @@ def artifact_bundle():
     }
 
 
+def participant_feedback(ident, status, disposition, comment_id):
+    return {
+        "id": ident,
+        "status": status,
+        "severity": "not recorded",
+        "source_dimensions": [],
+        "category": "participant_feedback",
+        "source": "issue comment",
+        "source_author": "reviewer",
+        "source_comment_key": f"issue:{comment_id}",
+        "source_comment_url": f"https://github.com/{REPO}/pull/{PR}#issuecomment-{comment_id}",
+        "source_comment_updated_at": "2026-12-08T13:00:00Z",
+        "claim": "Keep this review suggestion in the participant-feedback ledger.",
+        "disposition": disposition,
+    }
+
+
 @pytest.fixture
 def runner(monkeypatch, tmp_path):
     review = {"state": "COMMENTED", "user": {"login": "review-bot"}, "body": body(OLD, OLD)}
@@ -143,6 +160,29 @@ def test_restores_tracked_historical_ledger_read_only(runner, capsys):
         "task_get", "task_document_list", "task_document_get", "task_get",
     ]
     assert cleanup.call_count == 2
+
+
+def test_restores_informational_and_superseded_C_comments(runner, capsys):
+    _, document, _, _, _, _ = runner
+    c1 = participant_feedback("C1", "informational", "informational", 101)
+    c2 = participant_feedback("C2", "superseded", "follow-up", 102)
+    document["data"]["findings"] = [*FINDINGS, c1, c2]
+
+    restore.main()
+
+    output = json.loads(capsys.readouterr().out)
+    ledger = json.loads(Path(output["ledger_path"]).read_text())
+    assert ledger[-2:] == [c1, c2]
+
+
+def test_non_actionable_C_statuses_remain_invalid_for_F_findings():
+    state = review_state()
+    state["findings"] = [{
+        "id": "F1", "status": "informational", "severity": "low", "source_dimensions": [],
+    }]
+
+    with pytest.raises(ValueError, match="invalid for a code finding"):
+        task_state.validate_state(state, TASK, REPO, PR)
 
 
 def test_restores_validated_body_for_pending_retry(runner, capsys):
