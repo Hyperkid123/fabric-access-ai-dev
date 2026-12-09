@@ -248,7 +248,8 @@ def test_planner_rejects_control_team_different_from_catalog(planner, jira, monk
     with pytest.raises(ValueError, match="differs from the bot catalog"):
         planner.current_request("RHCLOUD-101", "504", "RHCLOUD-100")
 
-def test_build_to_publish_continuity(planner, coordinator, jira, monkeypatch, tmp_path):
+@pytest.mark.parametrize("repository_form", ["configured", "null", "omitted"])
+def test_build_to_publish_continuity(planner, coordinator, jira, monkeypatch, tmp_path, repository_form):
     store, _ = jira
     monkeypatch.setenv("REHOR_INPUT_SOURCE", "sandbox")
     builder = importlib.import_module("build_planner_context")
@@ -287,10 +288,25 @@ def test_build_to_publish_continuity(planner, coordinator, jira, monkeypatch, tm
         }],
         "questions": [], "assumptions": [], "diff": [],
     }
+    repository = "rbac-config"
+    if repository_form != "configured":
+        repository = None
+        ticket = plan["tickets"][0]
+        ticket["routing"] = {"lane": "human", "reason": "Publication owner is unknown"}
+        ticket["readiness"]["touched_modules_known"] = False
+        if repository_form == "null":
+            ticket["routing"]["repository"] = None
+            ticket["touched_modules"] = []
+        else:
+            del ticket["touched_modules"]
+        plan["questions"] = [{
+            "id": "Q-1", "question": "Who owns publication of this guide?", "ticket_ids": ["RHCLOUD-102"],
+        }]
+    assert planner.validate_plan(plan, manifest) == []
     manifest_path.with_name("plan.v1.yaml").write_text(json.dumps(plan))
     review_path = manifest_path.with_name("repository-review.yaml")
     review_path.write_text(json.dumps({
-        "tickets": [{"ticket_id": "RHCLOUD-102", "repository": "rbac-config", "reason": "Config rule"}],
+        "tickets": [{"ticket_id": "RHCLOUD-102", "repository": repository, "reason": "Publication mapping"}],
     }))
     posted = []
     def post(_tool, args):
@@ -300,7 +316,8 @@ def test_build_to_publish_continuity(planner, coordinator, jira, monkeypatch, tm
         return {"id": comments[-1]["id"]}
 
     monkeypatch.setattr(planner, "call", post)
-    assert planner.publish_repository_review(manifest_path, review_path)["status"] == "ready"
+    mapping = planner.publish_repository_review(manifest_path, review_path)
+    assert mapping["status"] == ("ready" if repository else "needs_input")
     posted.clear()
 
     # A tampered manifest parent is revalidated against the live control parent.
@@ -350,6 +367,15 @@ def test_build_to_publish_continuity(planner, coordinator, jira, monkeypatch, tm
     assert posted[0]["issue_key"] == "RHCLOUD-101"
     assert "Technical plan for RHCLOUD-100" in posted[0]["comment"]
     assert f"{coordinator.PLANNER_RECEIPT} 504" in posted[0]["comment"]
+    saved = planner.read_state("RHCLOUD-101", "RHCLOUD-100")["data"]
+    assert saved["status"] == "published"
+    assert saved["plan"] == plan
+    if repository is None:
+        assert "Questions (blocking)" in posted[0]["comment"]
+        invalid = {**saved, "plan": {**plan, "questions": []}}
+        state = importlib.import_module("planner_task_document_state")
+        with pytest.raises(state.TaskDocumentError, match="routing needs a configured repository"):
+            state.validate_state(invalid, "RHCLOUD-101", "RHCLOUD-100")
 
 
 def test_legacy_build_to_publish_context_gap(planner, coordinator, jira, monkeypatch, tmp_path):

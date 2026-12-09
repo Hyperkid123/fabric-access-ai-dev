@@ -12,6 +12,10 @@ import yaml
 
 PLANNER_DIR = Path(__file__).resolve().parents[1]
 COORDINATOR_DIR = PLANNER_DIR.parent / "project-coordinator"
+COORDINATOR_FOLLOW_UP = (
+    "The Coordinator will review this mapping on its next run and follow up here. "
+    "Please wait for the Coordinator's update."
+)
 
 
 @pytest.fixture
@@ -75,9 +79,15 @@ def test_unknown_mapping_is_visible_but_plan_can_continue(modules, monkeypatch, 
     assert result["status"] == "needs_input"
     assert result["unresolved"] == ["RHCLOUD-103"]
     body = control["comments"][0]["body"]
-    assert "RHCLOUD-102 | rbac-config" in body
-    assert "RHCLOUD-103 | Needs human input" in body
+    assert "| # | Ticket | Repository | Evidence or question |" in body
+    assert "| 1 | RHCLOUD-102 | rbac-config |" in body
+    assert "| 2 | RHCLOUD-103 | Needs human input |" in body
     assert "planner will still draft a plan" in body
+    assert f"\n\n---\n{COORDINATOR_FOLLOW_UP}\n\n" in body
+    assert "### Possible next steps" not in body
+    assert "**Actions:**" not in body
+    assert "/coord plan" not in body
+    assert body.splitlines()[-1] == "Repository review request: 504"
     assert "Planner request comment: 504" not in body
     planner.require_repository_review(manifest(), None)
     plan = {
@@ -112,6 +122,9 @@ def test_resolved_mapping_is_required_and_bound_to_plan(modules, monkeypatch, tm
     assert planner.publish_repository_review(manifest_path, review_path)["status"] == "ready"
     assert planner.publish_repository_review(manifest_path, review_path)["status"] == "ready"
     assert len(control["comments"]) == 1
+    body = control["comments"][0]["body"]
+    assert COORDINATOR_FOLLOW_UP in body
+    assert "**Actions:**" not in body
     plan = {"tickets": [
         {"id": "RHCLOUD-102", "routing": {"lane": "agent", "repository": "insights-rbac"}},
         {"id": "RHCLOUD-103", "routing": {"lane": "agent", "repository": "rbac-config"}},
@@ -139,9 +152,11 @@ def test_missing_repo_label_is_reported_but_does_not_stop_plan(modules, monkeypa
     monkeypatch.setattr(planner, "call", lambda _tool, args: control["comments"].append({"id": "602", "body": args["comment"], "author": {"account_id": "jira-bot"}}) or {"id": "602"})
     result = planner.publish_repository_review(manifest_path, review_path)
     assert result["unresolved"] == ["RHCLOUD-102"]
-    assert "Repository context is not loaded for these mappings" in control["comments"][0]["body"]
-    assert "Add each label to the control ticket, parent Epic, or affected child ticket" in control["comments"][0]["body"]
-    assert "repo:insights-rbac" in control["comments"][0]["body"]
+    body = control["comments"][0]["body"]
+    assert "Repository context is not loaded for these mappings" in body
+    assert "repo:insights-rbac" in body
+    assert COORDINATOR_FOLLOW_UP in body
+    assert "Add each label" not in body
 
 
 def test_repo_labels_on_control_and_child_resolve_mappings(modules, monkeypatch, tmp_path):
