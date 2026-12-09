@@ -33,10 +33,10 @@ def validate_review(review: dict, manifest: dict) -> list[str]:
 
 def render_review(review: dict) -> str:
     entries = review["tickets"]
-    lines = ["## Repository mapping", "", "| Ticket | Repository | Evidence or question |", "|---|---|---|"]
-    for item in entries:
-        reason = item["reason"].replace("|", "\\|").replace("\n", " ")
-        lines.append(f"| {item['ticket_id']} | {item.get('repository') or 'Needs human input'} | {reason} |")
     if not entries:
-        lines.append("| None | No existing tickets | Repositories for new work are chosen during planning. |")
+        return "## Repository mapping\n\nNo existing tickets to map. Repositories for new work are chosen during planning."
+    lines = ["## Repository mapping", "", "| # | Ticket | Repository | Evidence or question |", "|---|---|---|---|"]
+    for number, item in enumerate(entries, start=1):
+        reason = item["reason"].replace("|", "\\|").replace("\n", " ")
+        lines.append(f"| {number} | {item['ticket_id']} | {item.get('repository') or 'Needs human input'} | {reason} |")
     return "\n".join(lines)

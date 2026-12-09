@@ -469,22 +469,33 @@ def publish_repository_review(manifest_path: Path, review_path: Path) -> dict:
         stage_repository_review(manifest, record)
         return {"status": "needs_input" if unresolved else "ready", "unresolved": unresolved, "comment_id": record["comment_id"]}
     body = f"PLANNER: Planner update - Repository mapping for {request['parent']['key']}\n\n"
-    body += render_review(review) + "\n\n"
-    body += marker + "\n"
+    body += render_review(review)
+    next_steps = []
     if unresolved:
         if any(item.get("repository") is None for item in review["tickets"]):
             body += (
-                "\nSome ticket repositories remain unknown. The planner will still draft a plan, "
-                "keep those tickets human-routed, and include repository ownership as a blocking question.\n"
+                "\n\nSome ticket repositories remain unknown. The planner will still draft a plan, "
+                "keep those tickets human-routed, and include repository ownership as a blocking question."
+            )
+            next_steps.append(
+                "For each unresolved mapping, reply on this control ticket with the child ticket's Jira key. "
+                "Give the repository name, or confirm who owns publication if no repository is needed."
             )
         if missing_labels:
             body += (
-                "\nRepository context is not loaded for these mappings: " + ", ".join(missing_labels) + ". "
-                "Add each label to the control ticket, parent Epic, or affected child ticket where it best "
-                "describes the work. Planning will continue with the available evidence.\n"
+                "\n\nRepository context is not loaded for these mappings: " + ", ".join(missing_labels) + ". "
+                "Planning will continue with the available evidence."
             )
+            next_steps.append(
+                "Add each label to the control ticket, parent Epic, or affected child ticket where it best "
+                "describes the work."
+            )
+        next_steps.append("After you supply the missing details, post `/coord plan` to refresh the mapping and plan.")
     else:
-        body += "\nRepository mapping is complete; the planner will continue with the plan."
+        body += "\n\nRepository mapping is complete. The planner will continue with the plan."
+        next_steps.append("Review the technical plan when it is published. Use `/coord status` to check progress.")
+    body += "\n\n### Possible next steps\n" + "\n".join(f"- {step}" for step in next_steps)
+    body += f"\n\n{COMMAND_HELP_FOOTER}\n\n{marker}"
     result = call("jira_add_comment", {"issue_key": manifest["control_key"], "comment": body})
     record["comment_id"] = str(result.get("id") or "")
     if not record["comment_id"]:
