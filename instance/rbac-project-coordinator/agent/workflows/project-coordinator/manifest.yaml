@@ -1,6 +1,6 @@
 name: project-coordinator
 type: workflow
-description: Coordinate same-Team Jira work beneath a parent issue through one control ticket
+description: Coordinate all direct Epic child Jira work beneath a parent issue through one control ticket
 
 provides:
   claude_md: CLAUDE.md

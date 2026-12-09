@@ -215,6 +215,19 @@ def validate_plan(plan: dict, manifest: dict) -> list[str]:
         existing_ticket = next((item for item in manifest.get("implementation_tickets", []) if item.get("key") == ticket_id), None)
         if existing_ticket and routing.get("lane") == "agent" and existing_ticket.get("assignee"):
             errors.append(f"{ticket_id} is assigned to a human and cannot be routed to an agent")
+        if existing_ticket and "team_id" in existing_ticket and routing.get("lane") == "agent":
+            team = manifest.get("team") if isinstance(manifest.get("team"), dict) else {}
+            control_team_id = str(
+                manifest.get("control_team_id")
+                or team.get("jira_team_id")
+                or ""
+            ).strip()
+            ticket_team_id = str(existing_ticket.get("team_id") or "").strip()
+            if control_team_id and ticket_team_id != control_team_id:
+                errors.append(
+                    f"{ticket_id} has no control-Team assignment or belongs to another Team; "
+                    "keep it human-routed until ownership is aligned"
+                )
         covered = ticket.get("criterion_ids")
         if not isinstance(covered, list):
             errors.append(f"{ticket_id or 'ticket'} criterion_ids must be a list")

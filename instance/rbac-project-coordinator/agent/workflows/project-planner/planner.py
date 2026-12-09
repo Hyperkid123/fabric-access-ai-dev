@@ -45,7 +45,7 @@ from coordinator_helpers import (  # noqa: E402
 )
 from plan_contract import load_plan, render_approval_sections, validate_plan  # noqa: E402
 from planner_task_document_state import ensure_task_record, read_state, store_state  # noqa: E402
-from repository_review import render_review, validate_review  # noqa: E402
+from repository_review import render_review, render_team_suggestions, validate_review  # noqa: E402
 
 COMMENT_LIMIT = 100
 REVIEW_AGENT = Path(__file__).resolve().parents[4] / "rbac-config-review" / "agent"
@@ -153,7 +153,7 @@ def get_issue(key: str, *, comments: bool = False, fields: str = "*all") -> dict
     return issue
 
 
-def issue_context(issue: dict) -> dict:
+def issue_context(issue: dict, team_field_id: str | None = None, suggested_team: dict | None = None) -> dict:
     assignee = value(issue, "assignee") or {}
     assignee_id = ""
     if isinstance(assignee, dict):
@@ -162,7 +162,7 @@ def issue_context(issue: dict) -> dict:
         assignee_id = assignee.strip()
     priority = value(issue, "priority") or {}
     issue_type = value(issue, "issuetype") or value(issue, "issue_type") or {}
-    return {
+    context = {
         "key": key_of(issue),
         "summary": plain_text(value(issue, "summary")),
         "description": plain_text(value(issue, "description")),
@@ -183,6 +183,15 @@ def issue_context(issue: dict) -> dict:
         "blockers": sorted(linked_issues(issue)[0]),
         "related": sorted(linked_issues(issue)[1]),
     }
+    if team_field_id:
+        actual_team_id = team_id(issue, team_field_id)
+        context["team_id"] = actual_team_id
+        if not actual_team_id and isinstance(suggested_team, dict):
+            context["suggested_team"] = {
+                "id": suggested_team.get("jira_team_id", ""),
+                "name": suggested_team.get("name", ""),
+            }
+    return context
 
 
 def load_jira_document(key: str) -> dict:
@@ -284,11 +293,11 @@ def current_request(
                     **answer,
                     "comment_id": str(answer_comment.get("id") or ""),
                 }
-    parent_issue = get_issue(parent, fields="summary,description,labels,priority,issuetype,issuelinks")
-    parent_context = issue_context(parent_issue)
-    control_context = issue_context(control)
     team = bot_team_config("rbac-project-coordinator")
     team_field_id = team["jira_team_field_id"]
+    parent_issue = get_issue(parent, fields="summary,description,labels,priority,issuetype,issuelinks")
+    parent_context = issue_context(parent_issue, team_field_id)
+    control_context = issue_context(control, team_field_id)
     if control_key.split("-", 1)[0] != team["jira-project"]:
         raise ValueError("Control ticket project differs from the bot catalog")
     if team_id(control, team_field_id) != team["jira_team_id"]:
@@ -299,7 +308,10 @@ def current_request(
     if re.fullmatch(r"customfield_\d+", team_field_id):
         siblings = search_all(f'parent = "{parent}" ORDER BY key ASC')
         children = implementation_children(siblings, control, team_field_id, control_label)
-        implementation_tickets = [issue_context(item) for item in children]
+        implementation_tickets = [
+            issue_context(item, team_field_id, team)
+            for item in children
+        ]
         ticket_snapshot = planner_ticket_snapshot(children, team_field_id)
         ticket_snapshot_hash = ticket_plan_digest(ticket_snapshot)
     if previous_review and previous_review.get("ticket_snapshot_hash") != ticket_snapshot_hash:
@@ -567,6 +579,9 @@ def publish_repository_review(manifest_path: Path, review_path: Path) -> dict:
         return {"status": "needs_input" if unresolved else "ready", "unresolved": unresolved, "comment_id": record["comment_id"]}
     body = f"PLANNER: Planner update - Repository mapping for {request['parent']['key']}\n\n"
     body += render_review(review)
+    team_suggestions = render_team_suggestions(manifest)
+    if team_suggestions:
+        body += "\n\n" + team_suggestions
     if unresolved:
         if any(item.get("repository") is None for item in review["tickets"]):
             body += (
@@ -682,6 +697,9 @@ def publish(manifest_path: Path) -> dict:
     if errors:
         raise ValueError("Plan validation failed: " + "; ".join(errors))
     plan_body = render_approval_sections(plan_data)
+    team_suggestions = render_team_suggestions(manifest)
+    if team_suggestions:
+        plan_body += "\n\n" + team_suggestions
     control_key, comment_id = manifest["control_key"], manifest["comment_id"]
     manifest_parent = manifest.get("parent")
     expected_parent = manifest.get("parent_key")
@@ -713,6 +731,7 @@ def publish(manifest_path: Path) -> dict:
         "validation_manifest": {
             "plan_version": manifest["plan_version"],
             "parent": {"key": parent_key_value},
+            "control_team_id": (manifest.get("team") or {}).get("jira_team_id", ""),
             "ticket_snapshot_hash": manifest["ticket_snapshot_hash"],
             "implementation_tickets": manifest.get("implementation_tickets", []),
             "available_repositories": manifest.get("available_repositories", []),

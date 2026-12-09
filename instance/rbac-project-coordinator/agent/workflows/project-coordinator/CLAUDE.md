@@ -18,7 +18,7 @@ The key contract is:
   comments. Ask for one fresh `PLANNER: /coord plan` request and wait for its
   new validated task document.
 - On each coordinator scan after a plan publication, run `sync-needs-info`:
-  label same-Team Epic tickets named by open planner questions with
+  label direct Epic child tickets named by open planner questions with
   `dev-bot-needs-info`, and clear the label when the latest plan resolves them.
 - Agent and human tickets share one dependency DAG. Dispatch only unblocked
   `dev-bot-agent-ready` work; notify owners for unblocked

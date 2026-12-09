@@ -74,7 +74,7 @@ CREATE_SELECTOR_RE = re.compile(
 COMPLETE_RE = re.compile(r"/coord[ \t]+complete(?:[ \t]+project)?", re.IGNORECASE)
 COMMAND_HELP_FOOTER = """---
 **Actions:**
-- `/coord plan` — draft or refresh the plan from the parent description and existing same-Team tickets; repository context adds detail. Missing context becomes blocking questions, not a stop. Add an optional focus after the command.
+- `/coord plan` — draft or refresh the plan from the parent description and every direct Epic child, regardless of Jira Team; repository context adds detail. For tickets without a Team, recommend the control ticket's Team without changing Jira. Missing context becomes blocking questions, not a stop. Add an optional focus after the command.
 - `answer Q-1: <answer>` — record an answer to a planner question. Then run `/coord plan` to incorporate it.
 - `/coord status` — request fresh project status. You can also ask about progress, blockers, or next steps in plain language.
 - `approve all` or `approve D1,D2` — approve the full planner diff or selected changes. Approvals accumulate against the current plan.
@@ -125,14 +125,23 @@ def checked_child(control: dict, ticket_key: str, team_field_id: str) -> dict:
     child = get_issue(ticket_key)
     if parent_key(child) != parent_key(control):
         raise ValueError("Ticket is not a direct child of the control ticket's parent")
-    control_team_id = team_id(control, team_field_id)
-    if not control_team_id:
-        raise ValueError("Control ticket has no Jira Team ID")
-    if team_id(child, team_field_id) != control_team_id:
-        raise ValueError("Ticket Team ID differs from control Team ID")
     if ticket_key == key_of(control):
         raise ValueError("Control ticket cannot be an implementation ticket")
     return child
+
+
+def has_active_team_control(
+    siblings: list[dict], control: dict, team_field_id: str, control_label: str,
+) -> bool:
+    control_team_id = team_id(control, team_field_id)
+    return any(
+        key_of(issue) != key_of(control)
+        and parent_key(issue) == parent_key(control)
+        and control_label in labels(issue)
+        and team_id(issue, team_field_id) == control_team_id
+        and not is_complete(issue)
+        for issue in siblings
+    )
 
 
 def call_write(tool: str, arguments: dict) -> dict:
@@ -536,14 +545,14 @@ def fresh_assessment(control: dict, config: tuple[str, str, str]) -> tuple[list[
     parent = parent_key(control)
     siblings = search_all(f'parent = "{parent}" ORDER BY key ASC')
     children = implementation_children(siblings, control, team_field_id, control_label)
-    other_controls = [issue for issue in children if control_label in labels(issue)]
     assessment = evaluate(
         control,
         children,
         set(load_project_repos()),
         implementation_label,
+        team_field_id,
     )
-    if other_controls:
+    if has_active_team_control(siblings, control, team_field_id, control_label):
         assessment["gaps"].append("Parent has multiple same-Team control tickets")
         assessment["ready"] = []
     return children, assessment
@@ -601,7 +610,7 @@ def sync_needs_info(request: dict, config: tuple[str, str, str]) -> dict:
         if isinstance(ticket, dict)
         and questioned_criteria.intersection(ticket.get("criterion_ids") or [])
     )
-    # Only existing same-Team Epic children can carry this Jira label. P-N
+    # Only existing direct Epic children can carry this Jira label. P-N
     # proposals remain in the question package until clarification is resolved.
     needs_info = question_targets & {key_of(child) for child in children}
     updated = []
@@ -1068,14 +1077,14 @@ def approve_setup(request: dict, config: tuple[str, str, str]) -> dict:
     if not phase_by_ticket or "phase:01" not in assignments:
         raise ValueError("Setup proposal must assign at least one phase:01 ticket")
     parent = parent_key(control)
-    if any(control_label in labels(item) for item in children):
+    if has_active_team_control(siblings, control, team_field_id, control_label):
         raise ValueError("Parent has multiple same-Team control tickets")
     child_keys = {key_of(item) for item in children}
     if set(phase_by_ticket) != child_keys:
         missing = child_keys - set(phase_by_ticket)
         unknown = set(phase_by_ticket) - child_keys
         raise ValueError(
-            "Setup proposal must assign every same-Team implementation ticket"
+            "Setup proposal must assign every direct Epic child implementation ticket"
             + (f"; missing {', '.join(sorted(missing))}" if missing else "")
             + (f"; out of scope {', '.join(sorted(unknown))}" if unknown else "")
         )
@@ -1086,7 +1095,7 @@ def approve_setup(request: dict, config: tuple[str, str, str]) -> dict:
         raise ValueError("Tickets changed after the coordinator label proposal; refresh it before approval")
     planner_plan = current_planner_plan(control, children, team_field_id, repo_names)
     if not planner_plan["current"]:
-        raise ValueError("No current PLANNER technical plan covers every same-Team implementation ticket")
+        raise ValueError("No current PLANNER technical plan covers every direct Epic child implementation ticket")
     if planner_plan.get("questions"):
         raise ValueError("Blocking planner questions must be answered and incorporated in a new plan before approval")
     if (proposal.get("planner_comment_id") != planner_plan["comment_id"]
@@ -1143,7 +1152,13 @@ def approve_setup(request: dict, config: tuple[str, str, str]) -> dict:
         lane = planner_plan["assignments"].get(ticket_key, {}).get("lane", "agent")
         if lane not in {"agent", "human"}:
             raise ValueError(f"{ticket_key} has an invalid approved lane")
-        if lane == "agent" and team_id(child, team_field_id) and is_assigned(value(child, "assignee")):
+        child_team_id = team_id(child, team_field_id)
+        control_team_id = team_id(control, team_field_id)
+        if lane == "agent" and child_team_id != control_team_id:
+            raise ValueError(
+                f"{ticket_key} has no control-Team assignment and must stay in the human lane"
+            )
+        if lane == "agent" and is_assigned(value(child, "assignee")):
             raise ValueError(f"{ticket_key} is assigned to a person and must stay in the human lane")
         if existing_phases - {phase} or existing_repositories - {selected_repository}:
             status = value(child, "status") or {}

@@ -296,14 +296,15 @@ def labels(issue: dict) -> list[str]:
 
 
 def implementation_children(siblings: list[dict], control: dict, field_id: str, control_label: str) -> list[dict]:
-    control_team = team_id(control, field_id)
-    if not control_team:
-        return []
+    """Return every direct Epic child except control tickets.
+
+    Team ownership is planning context, not a scope filter. The coordinator
+    uses it later to keep work outside its Team human-routed.
+    """
     return [
         issue for issue in siblings
         if key_of(issue) != key_of(control)
-        and team_id(issue, field_id) == control_team
-        and not (control_label in labels(issue) and is_complete(issue))
+        and control_label not in labels(issue)
     ]
 
 
@@ -560,7 +561,11 @@ def cyclic_dependencies(blockers_by_key: dict[str, set[str]]) -> bool:
     return any(visit(key) for key in blockers_by_key)
 
 
-def summarize_child(issue: dict) -> dict:
+def summarize_child(
+    issue: dict,
+    team_field_id: str | None = None,
+    suggested_team_id: str = "",
+) -> dict:
     blockers, _ = linked_issues(issue)
     issue_labels = labels(issue)
     assignee = value(issue, "assignee")
@@ -577,6 +582,12 @@ def summarize_child(issue: dict) -> dict:
         "blockers": sorted(blockers),
         "assignee": is_assigned(assignee),
         "assignee_id": assignee_identity(assignee),
+        "team_id": team_id(issue, team_field_id) if team_field_id else "",
+        "suggested_team_id": (
+            suggested_team_id
+            if team_field_id and not team_id(issue, team_field_id)
+            else ""
+        ),
         "description": str(value(issue, "description") or "")[:2000],
     }
 
@@ -586,7 +597,7 @@ def ticket_plan_snapshot(
     team_field_id: str,
     implementation_label: str,
 ) -> dict[str, dict]:
-    """Capture same-Team ticket fields that can change the approved plan."""
+    """Capture direct-child ticket fields that can change the approved plan."""
     snapshot = {}
     for issue in sorted(children, key=key_of):
         blockers, related = linked_issues(issue)
@@ -921,7 +932,13 @@ def current_planner_plan(
     }
 
 
-def evaluate(control: dict, children: list[dict], repo_names: set[str], implementation_label: str) -> dict:
+def evaluate(
+    control: dict,
+    children: list[dict],
+    repo_names: set[str],
+    implementation_label: str,
+    team_field_id: str | None = None,
+) -> dict:
     """Mechanical plan checks. The agent still judges requirement quality."""
     control_labels = labels(control)
     gaps: list[str] = []
@@ -940,7 +957,8 @@ def evaluate(control: dict, children: list[dict], repo_names: set[str], implemen
     if unknown:
         gaps.append(f"Control ticket has unknown repos: {', '.join(sorted(unknown))}")
 
-    tickets = [summarize_child(issue) for issue in children]
+    control_team_id = team_id(control, team_field_id) if team_field_id else ""
+    tickets = [summarize_child(issue, team_field_id, control_team_id) for issue in children]
     for ticket, issue in zip(tickets, children):
         ticket["implementation_labeled"] = implementation_label in labels(issue)
     by_key = {ticket["key"]: ticket for ticket in tickets}
@@ -955,7 +973,7 @@ def evaluate(control: dict, children: list[dict], repo_names: set[str], implemen
             phases[phase_labels[0]].append(ticket)
 
     if not phases.get("phase:01"):
-        gaps.append("No same-Team implementation ticket has phase:01")
+        gaps.append("No direct Epic child has phase:01")
     blockers_by_key = {ticket["key"]: set(ticket["blockers"]) for ticket in tickets}
     if cyclic_dependencies(blockers_by_key):
         gaps.append("Implementation ticket dependency links form a cycle")
@@ -1066,6 +1084,13 @@ def evaluate(control: dict, children: list[dict], repo_names: set[str], implemen
                 blockers.append(f"status {ticket['status']} is not not-started")
             if ticket["assignee"]:
                 blockers.append("ticket is not unassigned")
+            if team_field_id and ticket["team_id"] != control_team_id:
+                if ticket["team_id"]:
+                    blockers.append("ticket belongs to another Jira Team and must stay human-routed")
+                else:
+                    blockers.append(
+                        f"ticket has no Jira Team; suggested team ID is {control_team_id}"
+                    )
             if blockers:
                 blocked_tickets.append({"key": ticket["key"], "reasons": blockers})
                 continue
