@@ -84,6 +84,59 @@ def plain_text(value: object) -> str:
     return inner + "\n" if kind in {"paragraph", "heading", "codeBlock", "listItem"} else inner
 
 
+def operational_planning_labels(implementation_label: str | None = None) -> set[str]:
+    """Labels managed by Coordinator and implementation handoff workflows."""
+    if implementation_label is None:
+        implementation_label = implementation_bot()["trigger"]["jira"]["labels"][0]
+    return {
+        "dev-bot-agent-ready",
+        "dev-bot-human-ready",
+        "dev-bot-needs-info",
+        implementation_label,
+    }
+
+
+def stable_planner_inputs(data: dict, implementation_label: str | None = None) -> dict:
+    """Drop only workflow-owned labels, retaining user labels as planning context."""
+    ignored_labels = operational_planning_labels(implementation_label)
+    inputs = dict(data)
+    for key in ("control", "parent"):
+        item = inputs.get(key)
+        if isinstance(item, dict):
+            labels_value = item.get("labels")
+            inputs[key] = {
+                **item,
+                "labels": sorted(
+                    label for label in labels_value
+                    if isinstance(label, str)
+                    and label not in ignored_labels
+                    and not label.startswith("dev-bot-coordinator:")
+                ) if isinstance(labels_value, list) else labels_value,
+            }
+    tickets = inputs.get("implementation_tickets")
+    if isinstance(tickets, list):
+        inputs["implementation_tickets"] = [
+            {
+                **item,
+                "labels": sorted(
+                    label for label in item.get("labels", [])
+                    if isinstance(label, str)
+                    and label not in ignored_labels
+                    and not label.startswith("dev-bot-coordinator:")
+                ) if isinstance(item.get("labels"), list) else item.get("labels"),
+            }
+            if isinstance(item, dict) else item
+            for item in tickets
+        ]
+    return inputs
+
+
+def planner_request_id(data: dict, implementation_label: str | None = None) -> str:
+    """Ignore workflow-owned Jira labels when identifying planning inputs."""
+    inputs = stable_planner_inputs(data, implementation_label)
+    return hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()
+
+
 def call(tool: str, args: dict) -> dict:
     result = jira_call(tool, args, timeout=15)
     if not isinstance(result, dict) or result.get("isError") or result.get("success") is False:
@@ -305,7 +358,7 @@ def current_request(
         "docs_allowed_repositories": sorted(docs_repos),
         "warnings": [],
     }
-    request_id = hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
+    request_id = planner_request_id(data, implementation["trigger"]["jira"]["labels"][0])
     return {**data, "request_id": request_id}
 
 
@@ -375,6 +428,36 @@ def repository_review_record(manifest: dict, review: dict, needs_info: list[str]
     }
 
 
+def same_repository_review_scope(existing: dict, proposed: dict) -> bool:
+    """Match a saved mapping across bot label changes without changing its assignments."""
+    existing_by_ticket = {
+        item["ticket_id"]: item["repository"] for item in existing.get("tickets", [])
+    }
+    proposed_by_ticket = {
+        item["ticket_id"]: item["repository"] for item in proposed.get("tickets", [])
+    }
+    if existing_by_ticket != proposed_by_ticket or existing.get("needs_info") != proposed.get("needs_info"):
+        return False
+
+    def stable_manifest(record: dict) -> dict:
+        manifest = dict(record.get("validation_manifest") or {})
+        tickets = manifest.get("implementation_tickets")
+        if isinstance(tickets, list):
+            manifest["implementation_tickets"] = stable_planner_inputs(
+                {"implementation_tickets": tickets}
+            )["implementation_tickets"]
+        return manifest
+
+    return (
+        existing.get("request_comment_id") == proposed.get("request_comment_id")
+        and existing.get("plan_version") == proposed.get("plan_version")
+        and existing.get("ticket_snapshot_hash") == proposed.get("ticket_snapshot_hash")
+        and existing.get("ticket_snapshot") == proposed.get("ticket_snapshot")
+        and existing.get("repository_label_hints") == proposed.get("repository_label_hints")
+        and stable_manifest(existing) == stable_manifest(proposed)
+    )
+
+
 def stage_repository_review(manifest: dict, record: dict) -> dict:
     control_key = manifest["control_key"]
     parent_key_value = record["validation_manifest"]["parent"]["key"]
@@ -407,7 +490,18 @@ def stage_repository_review(manifest: dict, record: dict) -> dict:
             if {key: val for key, val in current_pending.items() if key != "comment_id"} != {
                 key: val for key, val in record.items() if key != "comment_id"
             }:
-                raise ValueError("A different repository review is already saved for this planner request")
+                if not same_repository_review_scope(current_pending, record):
+                    raise ValueError("A different repository review is already saved for this planner request")
+                # The Coordinator may have added its needs-info label after the
+                # mapping comment was posted. Rebind the saved mapping to the
+                # current validated inputs while preserving its Jira receipt.
+                if current_pending.get("comment_id"):
+                    record = {
+                        **current_pending,
+                        "request_id": record["request_id"],
+                        "ticket_snapshot": record["ticket_snapshot"],
+                        "validation_manifest": record["validation_manifest"],
+                    }
             if record["comment_id"] is None:
                 record = {**record, "comment_id": current_pending["comment_id"]}
             elif current_pending["comment_id"] not in {None, record["comment_id"]}:
@@ -429,6 +523,9 @@ def stage_repository_review(manifest: dict, record: dict) -> dict:
             state["pending_repository_review"] = record
     if state.get("pending_repository_review") != record:
         state["pending_repository_review"] = record
+        state["validation_manifest"] = record["validation_manifest"]
+        state["ticket_snapshot"] = record["ticket_snapshot"]
+        state["input_snapshot_hash"] = record["ticket_snapshot_hash"]
     store_state(control_key, state)
     return state
 
