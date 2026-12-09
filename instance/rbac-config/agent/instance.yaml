@@ -26,6 +26,10 @@ env:
 sandbox:
   env:
     SLACK_WEBHOOK_URL: "${{ secret('fabric-access-rehor', 'slack-webhook-url') }}"
+  filesystem:
+    # Celery's billiard prefork worker creates POSIX semaphores in /dev/shm.
+    read_write:
+      - /dev/shm
 # Declarative preflights (REHOR-231): the jira-sprint preset's set, executed
 # by the dispatcher's TS engine (@rehor/preflights) instead of the Python set.
 preflights:
