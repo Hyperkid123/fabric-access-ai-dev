@@ -301,9 +301,11 @@ def implementation_children(siblings: list[dict], control: dict, field_id: str, 
     Team ownership is planning context, not a scope filter. The coordinator
     uses it later to keep work outside its Team human-routed.
     """
+    parent = parent_key(control)
     return [
         issue for issue in siblings
         if key_of(issue) != key_of(control)
+        and parent_key(issue) == parent
         and control_label not in labels(issue)
     ]
 

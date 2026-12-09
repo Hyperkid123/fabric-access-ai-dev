@@ -425,6 +425,7 @@ def repository_review_record(manifest: dict, review: dict, needs_info: list[str]
         "ticket_snapshot": manifest.get("ticket_snapshot", {}),
         "validation_manifest": {
             "plan_version": manifest["plan_version"],
+            "control_team_id": (manifest.get("team") or {}).get("jira_team_id", ""),
             "parent": {"key": manifest.get("parent_key") or parent.get("key")},
             "ticket_snapshot_hash": manifest["ticket_snapshot_hash"],
             "implementation_tickets": manifest.get("implementation_tickets", []),

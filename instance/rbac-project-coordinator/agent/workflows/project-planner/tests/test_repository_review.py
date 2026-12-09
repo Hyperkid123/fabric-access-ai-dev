@@ -257,8 +257,8 @@ def test_new_request_carries_previous_mapping_from_jira(modules, monkeypatch):
     helper = importlib.import_module("coordinator_helpers")
     team_field = "customfield_10001"
     team_id = "b3a2bba6-3493-446f-aa14-a58d8b2334b8"
-    child = {"key": "RHCLOUD-102", "fields": {"summary": "Change schema", "description": "Config", "labels": [], team_field: {"id": team_id}}}
-    unassigned = {"key": "RHCLOUD-103", "fields": {"summary": "Add docs", "description": "Document the contract", "labels": []}}
+    child = {"key": "RHCLOUD-102", "fields": {"parent": {"key": "RHCLOUD-100"}, "summary": "Change schema", "description": "Config", "labels": [], team_field: {"id": team_id}}}
+    unassigned = {"key": "RHCLOUD-103", "fields": {"parent": {"key": "RHCLOUD-100"}, "summary": "Add docs", "description": "Document the contract", "labels": []}}
     previous = {"request_id": "a" * 64,
                 "ticket_snapshot_hash": helper.ticket_plan_digest(helper.planner_ticket_snapshot([child, unassigned], team_field)),
                 "tickets": [
