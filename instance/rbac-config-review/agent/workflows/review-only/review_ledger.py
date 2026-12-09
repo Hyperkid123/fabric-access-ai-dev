@@ -23,6 +23,7 @@ FINDING_ID_RE = re.compile(r"(?:F|C)[1-9]\d*")
 REFERENCE_ID_RE = re.compile(r"R[1-9]\d*")
 SHA_RE = re.compile(r"[0-9a-f]{40}")
 MAX_MARKER_LENGTH = 48_000
+MAX_BODY_LENGTH = 60_000
 MAX_DECOMPRESSED_BYTES = 1_000_000
 
 
@@ -337,7 +338,7 @@ def append_to_body(body: str, repo: str, pr: int, head: str, base: str,
 def decode_body(body: object, repo: str, pr: int) -> dict:
     if not isinstance(body, str):
         raise LedgerError("GitHub review body is missing")
-    if len(body) > 60_000:
+    if len(body) > MAX_BODY_LENGTH:
         raise LedgerError("GitHub review body exceeds the safe size limit")
     matches = MARKER_RE.findall(body)
     if body.count("<!-- dev-review-bot:review-ledger:v1:") != len(matches):
@@ -424,7 +425,7 @@ def encode_risk_assessment(assessment: dict) -> str:
 
 def risk_assessment_from_body(body: object) -> dict | None:
     """Restore an optional revision-bound risk assessment from a status review."""
-    if not isinstance(body, str) or len(body) > 60_000:
+    if not isinstance(body, str) or len(body) > MAX_BODY_LENGTH:
         raise LedgerError("Status review body is invalid for risk restoration")
     matches = RISK_MARKER_RE.findall(body)
     marker_prefix = "<!-- dev-review-bot:risk-assessment:v1:"
