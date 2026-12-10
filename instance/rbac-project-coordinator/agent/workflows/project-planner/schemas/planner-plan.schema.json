@@ -89,6 +89,7 @@
       "required": ["plan_version", "parent", "ticket_snapshot_hash", "implementation_tickets", "available_repositories", "context_available"],
       "properties": {
         "plan_version": { "type": "integer", "minimum": 1 },
+        "control_team_id": { "type": "string" },
         "parent": {
           "type": "object",
           "required": ["key"],

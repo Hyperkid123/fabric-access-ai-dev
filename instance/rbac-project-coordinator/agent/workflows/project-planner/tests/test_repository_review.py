@@ -257,11 +257,15 @@ def test_new_request_carries_previous_mapping_from_jira(modules, monkeypatch):
     helper = importlib.import_module("coordinator_helpers")
     team_field = "customfield_10001"
     team_id = "b3a2bba6-3493-446f-aa14-a58d8b2334b8"
-    child = {"key": "RHCLOUD-102", "fields": {"summary": "Change schema", "description": "Config", "labels": [], team_field: {"id": team_id}}}
+    child = {"key": "RHCLOUD-102", "fields": {"parent": {"key": "RHCLOUD-100"}, "summary": "Change schema", "description": "Config", "labels": [], team_field: {"id": team_id}}}
+    unassigned = {"key": "RHCLOUD-103", "fields": {"parent": {"key": "RHCLOUD-100"}, "summary": "Add docs", "description": "Document the contract", "labels": []}}
     previous = {"request_id": "a" * 64,
-                "ticket_snapshot_hash": helper.ticket_plan_digest(helper.planner_ticket_snapshot([child], team_field)),
-                "tickets": [{"ticket_id": "RHCLOUD-102", "repository": None, "reason": "Which repository?"}],
-                "needs_info": ["RHCLOUD-102"]}
+                "ticket_snapshot_hash": helper.ticket_plan_digest(helper.planner_ticket_snapshot([child, unassigned], team_field)),
+                "tickets": [
+                    {"ticket_id": "RHCLOUD-102", "repository": None, "reason": "Which repository?"},
+                    {"ticket_id": "RHCLOUD-103", "repository": None, "reason": "Which repository?"},
+                ],
+                "needs_info": ["RHCLOUD-102", "RHCLOUD-103"]}
     previous_body = (
         f"{helper.PLANNER_HEADING} for RHCLOUD-100\n\nA plan was published.\n\n"
         f"{helper.PLANNER_RECEIPT} 504"
@@ -276,15 +280,20 @@ def test_new_request_carries_previous_mapping_from_jira(modules, monkeypatch):
         },
     }
     parent = {"key": "RHCLOUD-100", "fields": {"labels": ["repo:rbac-config"], "summary": "Epic", "description": "Goal"}}
-    store = {item["key"]: item for item in (control, parent, child)}
+    store = {item["key"]: item for item in (control, parent, child, unassigned)}
     monkeypatch.setenv("BOT_LABEL", "dev-bot-coordinator")
     monkeypatch.delenv("REHOR_INPUT_SOURCE", raising=False)
     monkeypatch.setattr(planner, "get_issue", lambda key, **_kwargs: store[key])
-    monkeypatch.setattr(planner, "search_all", lambda *_args: [control, child])
+    monkeypatch.setattr(planner, "search_all", lambda *_args: [control, child, unassigned])
     monkeypatch.setattr(planner, "read_state", lambda *_args: previous_state)
     request = planner.current_request("RHCLOUD-101", "601", "RHCLOUD-100")
     assert request["previous_repository_review"] == previous
     assert request["focus"] == "RHCLOUD-102=rbac-config"
+    assert [item["key"] for item in request["implementation_tickets"]] == ["RHCLOUD-102", "RHCLOUD-103"]
+    assert request["implementation_tickets"][1]["suggested_team"] == {
+        "id": team_id,
+        "name": "Console - Access",
+    }
     assert "rbac-config" in request["repository_context"]
 
 

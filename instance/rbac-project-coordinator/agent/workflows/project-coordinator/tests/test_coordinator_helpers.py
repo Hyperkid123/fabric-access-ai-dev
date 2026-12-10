@@ -308,7 +308,7 @@ def test_handoff_rechecks_team(jira_store):
     store["RHCLOUD-102"]["fields"]["labels"] = ["phase:01"]
     store["RHCLOUD-102"]["fields"][TEAM_FIELD] = {"id": "another-team"}
     write_count = len(writes)
-    with pytest.raises(ValueError, match="Plan gate failed"):
+    with pytest.raises(ValueError, match="current PLANNER plan"):
         actions.handoff({"control_key": "RHCLOUD-101", "ticket_key": "RHCLOUD-102", "repos": ["rbac-config"]}, CONFIG)
     assert len(writes) == write_count
 

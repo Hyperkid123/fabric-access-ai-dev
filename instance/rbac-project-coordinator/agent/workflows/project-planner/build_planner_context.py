@@ -388,7 +388,7 @@ def build_context(
     context_available = jira_context_available or external_context_available
     if not context_available:
         warnings.append(
-            "No parent brief, existing same-Team tickets, human answers, project documentation, "
+            "No parent brief, existing direct Epic children, human answers, project documentation, "
             "or selected repository context was available. Draft a question-led minimal plan; "
             "do not invent implementation scope."
         )
@@ -397,7 +397,7 @@ def build_context(
         if jira_brief_available:
             available.append("the parent description")
         if jira_tickets_available:
-            available.append(f"{len(tickets)} existing same-Team ticket(s)")
+            available.append(f"{len(tickets)} existing direct Epic child ticket(s)")
         if answer_context_available:
             available.append(f"{len(answers)} human answer(s)")
         warnings.append(

@@ -438,7 +438,7 @@ though the scripts themselves do not run a model.
 flowchart TD
     Schedule["Scheduled cycle"] --> Preflight["Read-only preflight<br/>Jira + memory + Team/phase/dependency checks<br/>AI cost: $0"]
     Preflight -->|unchanged snapshot| Skip["Skip project<br/>AI cost: $0"]
-    Preflight -->|new or changed project| Snapshot["Coordinator input<br/>parent + control + same-Team child summaries<br/>gaps, phase, links, statuses, new comments"]
+    Preflight -->|new or changed project| Snapshot["Coordinator input<br/>parent + control + all direct child summaries<br/>gaps, phase, links, statuses, new comments"]
     Snapshot --> Agent["Project coordinator<br/>GPT-6.1 Sol, medium reasoning<br/>one control ticket per cycle"]
     Agent <--> Reads["Jira/MCP rereads<br/>parent, control, relevant children<br/>returned issue data joins model context"]
     Agent --> Gate["Check plan gate<br/>phase:01, dependencies, acceptance criteria,<br/>Team and allowed repo routing"]
@@ -458,13 +458,13 @@ flowchart TD
 
 | Coordinator stage | AI work and relative cost | Main context or cost driver |
 |---|---|---|
-| Scheduled preflight | No model call; $0 AI | Searches control tickets, reads their parent and same-Team children, checks project state, and compares a fingerprint. Jira/API and compute usage may still apply. |
-| Coordinator reasoning | One orchestration session for a changed project; tool round trips may add turns. Usually lower total spend than a full dimensional review, but can be medium or high for a large project. | Workflow instructions plus parent and control details, same-Team child summaries/descriptions (preflight truncates each to 2,000 characters), phases, statuses, labels, links, blockers, and new control comments. The agent also rereads relevant Jira issues; those responses add to context. |
+| Scheduled preflight | No model call; $0 AI | Searches control tickets, reads their parent and all direct child tickets, checks project state, and compares a fingerprint. Jira/API and compute usage may still apply. |
+| Coordinator reasoning | One orchestration session for a changed project; tool round trips may add turns. Usually lower total spend than a full dimensional review, but can be medium or high for a large project. | Workflow instructions plus parent and control details, all direct child summaries/descriptions (preflight truncates each to 2,000 characters), phases, statuses, labels, links, blockers, and new control comments. The agent also rereads relevant Jira issues; those responses add to context. Other-Team or unassigned tickets remain human-routed. |
 | Jira actions and memory update | No extra model call for the validated scripts; $0 direct AI | Comment, state-label, repo/implementation-label handoff, and requested POC/ticket creation are deterministic after the agent decides what to do. Their results can be included in later model turns. |
-| Unchanged project | No model session; $0 AI | Snapshot fingerprint matches saved memory state. Human changes to the parent, control, same-Team children, or control comments can start a new cycle. |
+| Unchanged project | No model session; $0 AI | Snapshot fingerprint matches saved memory state. Human changes to the parent, control, any direct child, or control comments can start a new cycle. |
 
 For the coordinator, the largest context driver is **project size and history**:
-more same-Team children, longer ticket descriptions, many dependency links,
+more direct Epic children, longer ticket descriptions, many dependency links,
 and accumulated control-ticket comments. Each POC request in a new control
 comment can trigger another coordinator cycle. Its cost is usually dominated
 by one growing orchestration context.

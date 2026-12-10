@@ -9,8 +9,11 @@ flowchart LR
     D -->|"Scope changes"| B
 ```
 
-The initial repository review uses `review-context.yaml` and Jira ticket
-evidence. The control ticket lists known mappings and asks the human to
+The initial repository review uses `review-context.yaml` and every direct Epic
+child's Jira evidence, regardless of Team. It preserves existing Team values
+and recommends the control ticket's Team for children without one; it never
+changes Jira Team fields. Those tickets remain human-routed until ownership is
+aligned. The control ticket lists known mappings and asks the human to
 specify missing ones. Add any requested `repo:` labels to the Epic and answer
 on the control ticket with a new `/coord plan` comment. Affected
 tickets receive `dev-bot-needs-info` until a revised review resolves them.

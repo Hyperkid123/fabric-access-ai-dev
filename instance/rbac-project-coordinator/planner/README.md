@@ -8,8 +8,8 @@ DAG through repository Rehor bots or existing human owners.
 ## Jira setup
 
 1. Describe the project goal on the control ticket's direct parent, which can
-   be an Epic or another supported parent issue. Existing same-Team tickets
-   under the parent are always included in the plan. Repository labels such as
+   be an Epic or another supported parent issue. Every direct Epic child is
+   included in the plan regardless of Jira Team. Repository labels such as
    `repo:insights-rbac` and `repo:rbac-config` add implementation context;
    keys come from the [review repository list](../../rbac-config-review/agent/project-repos.json).
    Labels on the control ticket and child tickets also contribute candidate
@@ -18,7 +18,7 @@ DAG through repository Rehor bots or existing human owners.
 2. Post `/coord plan` on the existing coordinator control ticket.
    Add optional focus after the command on the same first line, for example
    `/coord plan Focus on rollout and rollback`.
-3. Wait for the scheduled scan. The planner maps each existing same-Team
+3. Wait for the scheduled scan. The planner maps each existing direct child
    ticket to a repository using [review-context.yaml](../../rbac-config-review/agent/review-context.yaml),
    labels from the control ticket, parent Epic, and child tickets, ticket
    descriptions, source code, and any supplied answers. Labels are evidence,
@@ -28,6 +28,9 @@ DAG through repository Rehor bots or existing human owners.
    remain human-routed and appear with blocking questions. Add `repo:` labels
    to the control ticket, parent Epic, or affected child ticket where they best
    describe the work, or clarify the mapping with a new `/coord plan` request.
+   Existing Jira Team assignments are preserved. For a child without a Team,
+   the planner recommends the control ticket's Team and keeps the ticket
+   human-routed until someone updates its Jira ownership field.
 4. The planner reads selected repository context and declared documentation
    when available. It publishes an approval package even when context is
    incomplete, with **Questions**,
@@ -48,7 +51,7 @@ steps. If a genuine product or scope choice remains, the question should say
 what is unclear, summarize the evidence, explain why the answer matters, and
 recommend a concrete option.
 
-For each existing same-Team child ticket, the planner context includes the
+For each existing direct Epic child ticket, the planner context includes the
 full description and any Jira field named **Acceptance Criteria** or **AC**.
 Use these details to clarify the ticket's scope and preserve its requirements
 when refining or splitting it. Surface conflicts with the parent criteria as
@@ -211,7 +214,7 @@ is required. Jira issue permissions determine which people can comment and
 request coordinator actions. For an older active plan, submit a fresh approval
 to record its verified snapshot before automatic handoff resumes.
 
-If no parent description, existing same-Team tickets, human answers, project
+If no parent description, existing direct Epic children, human answers, project
 documentation, or repository context is available, the planner still publishes
 a question-only draft. It does not invent implementation tickets or acceptance
 criteria. Missing repository details on existing tickets become blocking
