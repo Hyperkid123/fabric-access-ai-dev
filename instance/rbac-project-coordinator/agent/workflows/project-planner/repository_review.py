@@ -40,3 +40,44 @@ def render_review(review: dict) -> str:
         reason = item["reason"].replace("|", "\\|").replace("\n", " ")
         lines.append(f"| {number} | {item['ticket_id']} | {item.get('repository') or 'Needs human input'} | {reason} |")
     return "\n".join(lines)
+
+
+def render_team_suggestions(manifest: dict) -> str:
+    """Show missing and cross-Team ownership without changing Jira fields."""
+    tickets = manifest.get("implementation_tickets", [])
+    team = manifest.get("team")
+    if not isinstance(team, dict):
+        return ""
+    team_id = str(team.get("jira_team_id") or "").strip()
+    team_name = str(team.get("name") or "").strip()
+    if not team_id:
+        return ""
+    unassigned = []
+    other_teams = []
+    for item in tickets:
+        if not isinstance(item, dict):
+            continue
+        key = str(item.get("key") or "")
+        actual_team_id = str(item.get("team_id") or "").strip()
+        if not actual_team_id:
+            unassigned.append(key)
+        elif actual_team_id != team_id:
+            other_teams.append((key, actual_team_id))
+    if not unassigned and not other_teams:
+        return ""
+    display_team = f"{team_name} (`{team_id}`)" if team_name else f"`{team_id}`"
+    lines = ["## Jira Team ownership", ""]
+    if unassigned:
+        lines.extend([
+            f"These Epic children have no Jira Team. Suggested Team: **{display_team}**.",
+            *[f"- `{key}`" for key in sorted(unassigned)],
+            "",
+        ])
+    if other_teams:
+        lines.extend([
+            "Existing Team assignments are preserved; these tickets stay human-routed:",
+            *[f"- `{key}` · existing Team `{other_team_id}`" for key, other_team_id in sorted(other_teams)],
+            "",
+        ])
+    lines.append("Planning recommends ownership only; it does not change Jira Team fields.")
+    return "\n".join(lines)

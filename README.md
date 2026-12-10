@@ -72,7 +72,7 @@ No Dockerfile in this repo — Konflux points at `dev-bot/Dockerfile.runner`.
 ## Jira project coordinator
 
 instance/rbac-project-coordinator runs the Jira coordinator and planner. The
-planner turns a parent Epic and its same-Team tickets into a human-approved
+planner turns a parent Epic and all its direct child tickets into a human-approved
 dependency DAG. It refines coarse tickets, fills coverage gaps, checks
 readiness, and routes each ticket to a repository Rehor bot or a human. The
 coordinator applies approved changes in Jira, dispatches unblocked agent work,
